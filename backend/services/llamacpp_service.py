@@ -130,6 +130,37 @@ class LlamaCppService:
             {"role": "user", "content": user_message},
         ]
 
+    def chat_messages(
+        self,
+        messages: List[Dict[str, str]],
+        max_new_tokens: int = 200,
+        temperature: float = 0.7,
+        top_p: float = 0.9,
+        response_format: Optional[Dict] = None,
+        chat_template_kwargs: Optional[Dict] = None,
+        **kwargs,
+    ) -> str:
+        payload = {
+            "messages": messages,
+            "max_tokens": max_new_tokens,
+            "temperature": temperature,
+            "top_p": top_p,
+        }
+        if response_format is not None:
+            payload["response_format"] = response_format
+        if chat_template_kwargs is not None:
+            payload["chat_template_kwargs"] = chat_template_kwargs
+        try:
+            r = requests.post(
+                f"{self.server_url}/v1/chat/completions",
+                json=payload,
+                timeout=300,
+            )
+            r.raise_for_status()
+        except requests.RequestException as e:
+            raise LlamaCppServiceError(f"llama-server 요청 실패: {e}") from e
+        return r.json()["choices"][0]["message"]["content"].strip()
+
     def chat(
         self,
         user_message: str,
@@ -139,36 +170,26 @@ class LlamaCppService:
         **kwargs,
     ) -> str:
         """단발 응답 생성"""
-        try:
-            r = requests.post(
-                f"{self.server_url}/v1/chat/completions",
-                json={
-                    "messages": self._build_messages(user_message),
-                    "max_tokens": max_new_tokens,
-                    "temperature": temperature,
-                    "top_p": top_p,
-                },
-                timeout=300,
-            )
-            r.raise_for_status()
-        except requests.RequestException as e:
-            raise LlamaCppServiceError(f"llama-server 요청 실패: {e}") from e
-        return r.json()["choices"][0]["message"]["content"].strip()
+        return self.chat_messages(
+            self._build_messages(user_message),
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=top_p,
+        )
 
-    def chat_stream(
+    def chat_messages_stream(
         self,
-        user_message: str,
+        messages: List[Dict[str, str]],
         max_new_tokens: int = 200,
         temperature: float = 0.7,
         top_p: float = 0.9,
         **kwargs,
     ) -> Iterator[str]:
-        """토큰 단위 스트리밍 응답 생성 (SSE)"""
         try:
             r = requests.post(
                 f"{self.server_url}/v1/chat/completions",
                 json={
-                    "messages": self._build_messages(user_message),
+                    "messages": messages,
                     "max_tokens": max_new_tokens,
                     "temperature": temperature,
                     "top_p": top_p,
@@ -192,6 +213,22 @@ class LlamaCppService:
                     yield content
         except requests.RequestException as e:
             raise LlamaCppServiceError(f"llama-server 스트리밍 실패: {e}") from e
+
+    def chat_stream(
+        self,
+        user_message: str,
+        max_new_tokens: int = 200,
+        temperature: float = 0.7,
+        top_p: float = 0.9,
+        **kwargs,
+    ) -> Iterator[str]:
+        """토큰 단위 스트리밍 응답 생성 (SSE)"""
+        yield from self.chat_messages_stream(
+            self._build_messages(user_message),
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=top_p,
+        )
 
     def unload_model(self) -> None:
         """자동 기동한 서버 프로세스 종료 (외부 서버는 건드리지 않음)"""

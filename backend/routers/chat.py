@@ -14,6 +14,7 @@ from fastapi import (
 )
 
 from schemas.chat import ChatRequest, ChatResponse
+from services.memory_service import get_memory_service
 from services.tts_service import TTSServiceError
 from services.vision_service import get_vision_service
 
@@ -41,17 +42,35 @@ def get_loaded_llm(request: Request):
     return llm_service
 
 
+def _memory_for(llm_service, use_memory: bool):
+    if not use_memory or not hasattr(llm_service, "chat_messages"):
+        return None
+    return get_memory_service()
+
+
 @router.post("/api/chat", response_model=ChatResponse)
 async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm)):
     """REST API 채팅 엔드포인트"""
     try:
         message = _with_vision_context(request.message) if request.use_vision else request.message
-        response = llm_service.chat(
-            message,
-            max_new_tokens=request.max_new_tokens,
-            temperature=request.temperature,
-            top_p=request.top_p
-        )
+        gen_kwargs = {
+            "max_new_tokens": request.max_new_tokens,
+            "temperature": request.temperature,
+            "top_p": request.top_p,
+        }
+        memory = _memory_for(llm_service, request.use_memory)
+        if memory is not None:
+            insight = await asyncio.to_thread(memory.analyze, message, llm_service)
+            messages = await asyncio.to_thread(memory.build_messages, message, insight)
+            response = await asyncio.to_thread(
+                llm_service.chat_messages, messages, **gen_kwargs
+            )
+            memory.after_exchange(
+                request.message, response, llm_service,
+                emotion=(insight or {}).get("숨은_감정"),
+            )
+        else:
+            response = await asyncio.to_thread(llm_service.chat, message, **gen_kwargs)
         return ChatResponse(
             response=response,
             model_loaded=True
@@ -98,6 +117,7 @@ async def _stream_llm_over_ws(
     llm_service,
     user_message: str,
     *,
+    messages: list | None = None,
     max_new_tokens: int = 200,
     temperature: float = 0.7,
     top_p: float = 0.9,
@@ -110,12 +130,21 @@ async def _stream_llm_over_ws(
 
     def producer() -> None:
         try:
-            for chunk in llm_service.chat_stream(
-                user_message,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_p=top_p,
-            ):
+            if messages is not None:
+                stream = llm_service.chat_messages_stream(
+                    messages,
+                    max_new_tokens=max_new_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                )
+            else:
+                stream = llm_service.chat_stream(
+                    user_message,
+                    max_new_tokens=max_new_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                )
+            for chunk in stream:
                 loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
             loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
         except Exception as exc:
@@ -175,22 +204,49 @@ async def websocket_endpoint(websocket: WebSocket):
                         "top_p": data.get("top_p", 0.9),
                     }
                     use_stream = data.get("stream", True)
+                    raw_message = user_message
                     if data.get("use_vision", True):
                         user_message = _with_vision_context(user_message)
+
+                    memory = _memory_for(llm_service, data.get("use_memory", True))
+                    insight = None
+                    messages = None
+                    if memory is not None:
+                        insight = await asyncio.to_thread(
+                            memory.analyze, user_message, llm_service
+                        )
+                        messages = await asyncio.to_thread(
+                            memory.build_messages, user_message, insight
+                        )
 
                     if use_stream:
                         response = await _stream_llm_over_ws(
                             websocket,
                             llm_service,
                             user_message,
+                            messages=messages,
                             **gen_kwargs,
                         )
+                    elif messages is not None:
+                        response = await asyncio.to_thread(
+                            llm_service.chat_messages, messages, **gen_kwargs
+                        )
+                        await websocket.send_json({
+                            "type": "response",
+                            "message": response,
+                        })
                     else:
                         response = llm_service.chat(user_message, **gen_kwargs)
                         await websocket.send_json({
                             "type": "response",
                             "message": response,
                         })
+
+                    if memory is not None:
+                        memory.after_exchange(
+                            raw_message, response, llm_service,
+                            emotion=(insight or {}).get("숨은_감정"),
+                        )
 
                     if data.get("with_tts"):
                         await _stream_tts_over_ws(websocket, response)
