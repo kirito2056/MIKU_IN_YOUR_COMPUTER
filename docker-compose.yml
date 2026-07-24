@@ -7,7 +7,8 @@ services:
       POSTGRES_PASSWORD: miku
       POSTGRES_DB: miku
     ports:
-      - "5432:5432"
+      # 호스트에 다른 postgres가 있으면 .env의 POSTGRES_HOST_PORT로 변경 (예: 5433)
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - miku_pgdata:/var/lib/postgresql/data
       # 최초 볼륨 생성 시 schema/*.sql 자동 실행
