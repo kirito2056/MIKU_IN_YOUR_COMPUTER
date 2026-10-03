@@ -35,6 +35,8 @@ MIKU_SYSTEM_PROMPT = (
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8080"
 DEFAULT_GGUF_PATH = "models/miku_gemma4_v5_Q4_K_M.gguf"
+PARSE_FAILURE_MARKER = "does not match the expected"
+PARSE_FAILURE_RETRIES = 2
 
 
 class LlamaCppServiceError(Exception):
@@ -150,16 +152,23 @@ class LlamaCppService:
             payload["response_format"] = response_format
         if chat_template_kwargs is not None:
             payload["chat_template_kwargs"] = chat_template_kwargs
-        try:
-            r = requests.post(
-                f"{self.server_url}/v1/chat/completions",
-                json=payload,
-                timeout=300,
-            )
-            r.raise_for_status()
-        except requests.RequestException as e:
-            raise LlamaCppServiceError(f"llama-server 요청 실패: {e}") from e
-        return r.json()["choices"][0]["message"]["content"].strip()
+        for attempt in range(PARSE_FAILURE_RETRIES + 1):
+            try:
+                r = requests.post(
+                    f"{self.server_url}/v1/chat/completions",
+                    json=payload,
+                    timeout=300,
+                )
+                if (
+                    r.status_code == 500
+                    and PARSE_FAILURE_MARKER in r.text
+                    and attempt < PARSE_FAILURE_RETRIES
+                ):
+                    continue
+                r.raise_for_status()
+            except requests.RequestException as e:
+                raise LlamaCppServiceError(f"llama-server 요청 실패: {e}") from e
+            return r.json()["choices"][0]["message"]["content"].strip()
 
     def chat(
         self,
