@@ -49,3 +49,6 @@ backend/finetuning/datasets/*.json
 # Training outputs & external clones
 backend/outputs/
 llama.cpp/
+
+# Regression eval raw outputs (curated copies live in docs/changelog/evals/)
+backend/evals/results/
