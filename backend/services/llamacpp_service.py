@@ -37,6 +37,7 @@ DEFAULT_SERVER_URL = "http://127.0.0.1:8080"
 DEFAULT_GGUF_PATH = "models/miku_gemma4_v5_Q4_K_M.gguf"
 PARSE_FAILURE_MARKER = "does not match the expected"
 PARSE_FAILURE_RETRIES = 2
+NO_THINKING = {"enable_thinking": False}
 
 
 class LlamaCppServiceError(Exception):
@@ -150,8 +151,9 @@ class LlamaCppService:
         }
         if response_format is not None:
             payload["response_format"] = response_format
-        if chat_template_kwargs is not None:
-            payload["chat_template_kwargs"] = chat_template_kwargs
+        payload["chat_template_kwargs"] = (
+            NO_THINKING if chat_template_kwargs is None else chat_template_kwargs
+        )
         for attempt in range(PARSE_FAILURE_RETRIES + 1):
             try:
                 r = requests.post(
@@ -192,6 +194,7 @@ class LlamaCppService:
         max_new_tokens: int = 200,
         temperature: float = 0.7,
         top_p: float = 0.9,
+        chat_template_kwargs: Optional[Dict] = None,
         **kwargs,
     ) -> Iterator[str]:
         try:
@@ -203,6 +206,9 @@ class LlamaCppService:
                     "temperature": temperature,
                     "top_p": top_p,
                     "stream": True,
+                    "chat_template_kwargs": (
+                        NO_THINKING if chat_template_kwargs is None else chat_template_kwargs
+                    ),
                 },
                 stream=True,
                 timeout=300,
