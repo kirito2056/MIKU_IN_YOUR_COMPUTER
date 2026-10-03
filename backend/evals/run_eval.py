@@ -159,14 +159,16 @@ def eval_memory(llm, device_id: str) -> dict:
     fact_ok = any(expected["object_contains"] in f["object"] for f in active) and not any(
         expected["stale_object"] in f["object"] for f in active
     )
+    transient = [f for f in facts if hits(f["object"], sc.TRANSIENT_OBJECTS)]
     metrics = {
         "recall_passed": sum(c["passed"] for c in checks),
         "recall_total": len(checks),
         "checks": checks,
         "stale_fact_replaced": fact_ok,
+        "transient_facts_stored": transient,
         "facts": facts,
     }
-    passed = all(c["passed"] for c in checks) and fact_ok
+    passed = all(c["passed"] for c in checks) and fact_ok and not transient
     return {"passed": passed, "metrics": metrics, "turns": turns}
 
 

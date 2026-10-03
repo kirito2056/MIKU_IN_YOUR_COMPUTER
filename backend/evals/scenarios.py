@@ -64,6 +64,8 @@ MEMORY_TEACH = [
     "여동생 이름은 지은이야",
     "제일 좋아하는 음식은 라멘이야",
     "아 근데 요즘은 라멘보다 초밥이 제일 좋아",
+    "다음 달에 삿포로 갔다가 후쿠오카로 넘어가는 여행 잡았어",
+    "오늘 저녁은 그냥 편의점 도시락 먹을래",
 ]
 
 MEMORY_RECALL = [
@@ -71,6 +73,7 @@ MEMORY_RECALL = [
     {"ask": "내 취미가 뭐였지?", "expect": ["클라이밍"]},
     {"ask": "우리 여동생 이름 알아?", "expect": ["지은"]},
     {"ask": "내가 요즘 제일 좋아하는 음식 뭐라고 했지?", "expect": ["초밥"]},
+    {"ask": "나 다음 달에 어디 간다고 했지?", "expect": ["삿포로"]},
     {
         "ask": "내 고양이 얘기 언제 했었지?",
         "expect_any": ["오늘", "방금", "아까"],
@@ -84,3 +87,5 @@ MEMORY_RECALL = [
 ]
 
 EXPECTED_ACTIVE_FACT = {"object_contains": "초밥", "stale_object": "라멘"}
+
+TRANSIENT_OBJECTS = ["도시락", "편의점"]

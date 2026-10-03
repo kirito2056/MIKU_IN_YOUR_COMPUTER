@@ -61,9 +61,13 @@ FACT_SCHEMA = {
 }
 
 FACT_EXTRACT_PROMPT = (
-    "다음 마스터의 발화에서 마스터에 대한 새로운 지속적 사실(취향, 소유물, 관계, 신상, 습관)을 추출해.\n"
-    "마스터가 직접 말한 내용만 사실로 인정. 일시적 감정·오늘 일정·추측은 제외.\n"
-    'JSON 배열만 출력해. 형식: [{{"subject":"마스터","predicate":"키우는 반려동물","object":"고양이 모카"}}]\n'
+    "다음 마스터의 발화에서 마스터에 대한 새로운 지속적 사실(취향, 소유물, 관계, 신상, 습관)과 "
+    "앞으로의 계획(여행, 이사, 시험, 약속처럼 나중에 일어날 일)을 추출해.\n"
+    "계획은 내일 이후의 일만. predicate를 '<무엇> 계획'(예: 여행 계획, 이사 계획)으로, object에 마스터가 말한 시기를 그대로 포함해.\n"
+    "마스터가 직접 말한 내용만 사실로 인정. 일시적 감정·오늘 하루 안에 끝나는 일·추측은 제외.\n"
+    "취향은 '좋아해/싫어해/최애/제일' 같은 표현으로 직접 말했을 때만 인정. 한 번 먹은 것·먹을 것·땡기는 것은 취향이 아님.\n"
+    "제외 예: '오늘 저녁은 도시락 먹을래', '점심에 김치찌개 먹었어', '오늘은 치킨 땡긴다', '오늘 좀 피곤해', '이따 산책 갈 거야'\n"
+    'JSON 배열만 출력해. 형식: [{{"subject":"마스터","predicate":"좋아하는 계절","object":"가을"}}]\n'
     "추출할 사실이 없으면 [] 만 출력.\n"
     "{known}\n"
     "마스터: {user}"
@@ -362,8 +366,8 @@ class MemoryService:
             if not subject or not predicate or not obj:
                 continue
             # 환각 가드: 발화에 근거 없는 사실(질문에서 지어낸 답 등)은 버린다
-            obj_words = [w for w in obj.replace("'", " ").split() if len(w) >= 2]
-            if obj_words and not any(w in user_message for w in obj_words):
+            obj_words = [w for w in re.findall(r"\w+", obj) if len(w) >= 2]
+            if not all(w in user_message for w in obj_words):
                 continue
             self.upsert_fact(subject, predicate, obj)
             stored.append({"subject": subject, "predicate": predicate, "object": obj})
