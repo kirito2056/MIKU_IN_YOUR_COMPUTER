@@ -123,7 +123,7 @@ python convert_lora_to_gguf.py "backend/models/outputs/miku_gemma4_v2" `
 | `miku_merged_v4_f16.gguf` | 22.2GB | 다른 양자화(Q5/Q8 등) 추가 생성 예정이면 보관 |
 | `miku_gemma4_v4_Q4_K_M.gguf` | 6.87GB | v4 (2026-07-12) — 구버전 |
 | `miku_gemma4_v5_Q4_K_M.gguf` | 6.87GB | v5 (2026-07-21) — 회귀 평가 비교 기준으로 보관 |
-| `miku_lora_v6_f16.gguf` / `miku_merged_v6_f16.gguf` | 0.24GB / 22.2GB | v6 어댑터·병합본 — 다른 양자화 만들 계획 없으면 병합본 삭제 가능 |
+| `miku_lora_v6_f16.gguf` | 0.24GB | v6 어댑터 — 병합본(22.2GB)은 삭제함 (2026-10-04). 다른 양자화가 필요하면 ③④ 재실행 |
 | **`miku_gemma4_v6_Q4_K_M.gguf`** | **6.87GB** | **현역 서빙 모델 (2026-10-04) — 필수 보관** |
 
 ---
