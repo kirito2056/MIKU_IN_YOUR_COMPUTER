@@ -242,7 +242,7 @@ python finetuning/train_lora_gemma4.py --max_vram_gb 14.0 --system_prompt_ratio 
 | :--- | :--- | :--- | :--- |
 | `--lora_r` | 16 | **32** | 정체성 덮어쓰기 힘 ↑ |
 | `--lora_alpha` | 32 | **64** | 보통 r의 2배 |
-| `--max_seq_length` | 512 | **256** | 데이터 최대 길이 178 → VRAM·속도 개선 |
+| `--max_seq_length` | 512 | **256** | 데이터 최대 길이 178 → VRAM·속도 개선 (v5는 320, v6는 512 — 아래 (5) 참고) |
 
 > ⚠️ `embed_tokens`/`lm_head` 풀학습(`modules_to_save`)은 12B 대용량 vocab 때문에 VRAM
 > 폭증·시스템 freeze를 유발하므로 **사용하지 않는다**. r만 올리는 것이 안전하다.
@@ -254,7 +254,21 @@ python finetuning/train_lora_gemma4.py --max_vram_gb 14.0 --system_prompt_ratio 
 - `PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"`: 메모리 단편화 완화 (스크립트에서 자동 설정).
 - (권장) NVIDIA 제어판 → "CUDA - System Memory Fallback Policy" → **Prefer No Sysmem Fallback**.
 
-### (5) 학습 후
+### (5) 멀티턴 loss 마스킹 수정 + 동적 패딩 (2026-10-04, v6부터)
+
+- **버그**: `DataCollatorForCompletionOnlyLM`을 `instruction_template` 없이 쓰면 **마지막 `<|turn>model\n` 이후만** loss를 건다.
+  v1~v5의 multiturn 데이터는 대화마다 마지막 미쿠 답변 하나만 학습됐고, 중간 답변(압박 2~3턴째의 반말 유지, 장기대화 중반의 화제 따라가기 등)은 loss 0이었다.
+- **수정**: `instruction_template="<|turn>user\n"` 지정 → 사용자 턴 구간만 마스킹하고 **모든 미쿠 답변**에 loss. 디코딩으로 확인: 3턴 대화에서 학습 구간 1개 → 3개.
+- **샘플 길이 상한 320 토큰, 고정 패딩 유지** (v6에서 OOM 두 번 겪고 확정)
+  1. v6 장기 일상대화(최대 456 토큰) 그대로 + `--max_seq_length 512` + 동적 패딩 → 195/704 스텝 **OOM** (cross entropy에서 432MB 할당 실패).
+     Gemma4 어휘가 26만 개라 긴 샘플은 logits만 수백 MB이고, 화면·다른 앱이 VRAM 1.3~2.6GB를 쓰는 상태에서 상한 14GB를 넘음.
+  2. 장기대화 12개를 중간 사용자 턴에서 앞/뒤로 나눠 24개(최장 샘플 316 토큰) + `--max_seq_length 384` + 동적 패딩 → 약 30스텝 만에 **OOM**.
+     할당 10.4GB인데 "예약됐지만 미사용" 1.73GB — 스텝마다 텐서 크기가 바뀌어 생긴 **단편화**로 판단. Windows는 `expandable_segments`를 지원하지 않음.
+  3. v5와 같은 **고정 패딩(`padding="max_length"`) + `--max_seq_length 320`** 으로 학습 (모든 스텝 메모리 형태 동일).
+  - 새 데이터도 **샘플당 320 토큰 이하**로 만들 것 (측정: 위 토큰 길이 스크립트 또는 `tokenizer.apply_chat_template` 후 토큰화).
+- 구 Gemma 3 스크립트 `train_lora.py`에도 같은 마스킹 문제가 남아 있음 (현재 미사용).
+
+### (6) 학습 후
 
 새 LoRA 어댑터(`models/outputs/miku_gemma4_v3` 등)는 **②③④ GGUF 재변환**만 다시 수행하면
 배포 가능하다. 베이스 GGUF는 재사용한다 → [gguf_deployment.md](./gguf_deployment.md) 참고.

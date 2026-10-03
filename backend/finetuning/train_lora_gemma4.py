@@ -50,6 +50,7 @@ MIKU_SYSTEM_PROMPT = (
 )
 
 GEMMA4_RESPONSE_TEMPLATE = "<|turn>model\n"
+GEMMA4_INSTRUCTION_TEMPLATE = "<|turn>user\n"
 
 
 def resolve_model_path(model_name: str) -> str:
@@ -278,6 +279,7 @@ def main() -> None:
 
     data_collator = DataCollatorForCompletionOnlyLM(
         response_template=GEMMA4_RESPONSE_TEMPLATE,
+        instruction_template=GEMMA4_INSTRUCTION_TEMPLATE,
         tokenizer=tokenizer,
         mlm=False,
     )
