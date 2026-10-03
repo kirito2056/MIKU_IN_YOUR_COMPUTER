@@ -197,37 +197,54 @@ class LlamaCppService:
         chat_template_kwargs: Optional[Dict] = None,
         **kwargs,
     ) -> Iterator[str]:
-        try:
-            r = requests.post(
-                f"{self.server_url}/v1/chat/completions",
-                json={
-                    "messages": messages,
-                    "max_tokens": max_new_tokens,
-                    "temperature": temperature,
-                    "top_p": top_p,
-                    "stream": True,
-                    "chat_template_kwargs": (
-                        NO_THINKING if chat_template_kwargs is None else chat_template_kwargs
-                    ),
-                },
-                stream=True,
-                timeout=300,
-            )
-            r.raise_for_status()
-            for raw in r.iter_lines():
-                # SSE 응답에 charset이 없으면 requests가 latin-1로 잘못 디코딩하므로 직접 UTF-8 처리
-                line = raw.decode("utf-8") if raw else ""
-                if not line.startswith("data: "):
-                    continue
-                payload = line[len("data: "):]
-                if payload == "[DONE]":
-                    break
-                delta = json.loads(payload)["choices"][0].get("delta", {})
-                content = delta.get("content")
-                if content:
-                    yield content
-        except requests.RequestException as e:
-            raise LlamaCppServiceError(f"llama-server 스트리밍 실패: {e}") from e
+        payload = {
+            "messages": messages,
+            "max_tokens": max_new_tokens,
+            "temperature": temperature,
+            "top_p": top_p,
+            "stream": True,
+            "chat_template_kwargs": (
+                NO_THINKING if chat_template_kwargs is None else chat_template_kwargs
+            ),
+        }
+        for attempt in range(PARSE_FAILURE_RETRIES + 1):
+            yielded = False
+            error = None
+            try:
+                r = requests.post(
+                    f"{self.server_url}/v1/chat/completions",
+                    json=payload,
+                    stream=True,
+                    timeout=300,
+                )
+                if r.status_code == 500 and PARSE_FAILURE_MARKER in r.text:
+                    error = r.text
+                else:
+                    r.raise_for_status()
+                    for raw in r.iter_lines():
+                        # SSE 응답에 charset이 없으면 requests가 latin-1로 잘못 디코딩하므로 직접 UTF-8 처리
+                        line = raw.decode("utf-8") if raw else ""
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[len("data: "):]
+                        if data == "[DONE]":
+                            break
+                        event = json.loads(data)
+                        if "error" in event:
+                            error = json.dumps(event["error"], ensure_ascii=False)
+                            break
+                        content = event["choices"][0].get("delta", {}).get("content")
+                        if content:
+                            yielded = True
+                            yield content
+            except requests.RequestException as e:
+                raise LlamaCppServiceError(f"llama-server 스트리밍 실패: {e}") from e
+            if error is not None and yielded:
+                print(f"⚠️ 스트리밍 종료 시 서버 에러 (전송된 응답은 유지): {error}")
+            if error is None or yielded:
+                return
+            if PARSE_FAILURE_MARKER not in error or attempt == PARSE_FAILURE_RETRIES:
+                raise LlamaCppServiceError(f"llama-server 스트리밍 실패: {error}")
 
     def chat_stream(
         self,
