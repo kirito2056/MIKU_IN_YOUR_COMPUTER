@@ -60,8 +60,12 @@ async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm
         }
         memory = _memory_for(llm_service, request.use_memory)
         if memory is not None:
-            insight = await asyncio.to_thread(memory.analyze, message, llm_service)
-            messages = await asyncio.to_thread(memory.build_messages, message, insight)
+            insight = await asyncio.to_thread(
+                memory.analyze, request.message, llm_service, message
+            )
+            messages = await asyncio.to_thread(
+                memory.build_messages, request.message, insight, message
+            )
             response = await asyncio.to_thread(
                 llm_service.chat_messages, messages, **gen_kwargs
             )
@@ -213,10 +217,10 @@ async def websocket_endpoint(websocket: WebSocket):
                     messages = None
                     if memory is not None:
                         insight = await asyncio.to_thread(
-                            memory.analyze, user_message, llm_service
+                            memory.analyze, raw_message, llm_service, user_message
                         )
                         messages = await asyncio.to_thread(
-                            memory.build_messages, user_message, insight
+                            memory.build_messages, raw_message, insight, user_message
                         )
 
                     if use_stream:

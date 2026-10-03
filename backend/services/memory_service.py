@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from collections import deque
+from datetime import date, datetime
 from typing import Dict, List, Optional
 
 import psycopg2
@@ -18,24 +20,31 @@ MIKU_SYSTEM_PROMPT = (
     "대답은 한국어로 짧고 귀엽게 해줘."
 )
 HONESTY_LINE = "아래 기억에 없는 사실은 아는 척하지 말고 솔직하게 모른다고 해."
+WEEKDAYS = "월화수목금토일"
 
+ANALYZE_FIELD_MAX_CHARS = 60
 ANALYZE_SCHEMA = {
     "type": "object",
     "properties": {
-        "표면적_의미": {"type": "string"},
-        "숨은_감정": {"type": "string"},
-        "미쿠가_해야_할_것": {"type": "string"},
-        "피해야_할_것": {"type": "string"},
+        key: {"type": "string", "maxLength": ANALYZE_FIELD_MAX_CHARS}
+        for key in ("숨은_감정", "미쿠가_해야_할_것", "피해야_할_것")
     },
-    "required": ["표면적_의미", "숨은_감정", "미쿠가_해야_할_것", "피해야_할_것"],
+    "required": ["숨은_감정", "미쿠가_해야_할_것", "피해야_할_것"],
     "additionalProperties": False,
 }
 
 ANALYZE_PROMPT = (
     "다음 대화의 마지막 마스터 발화를 분석해. "
-    "말 뒤에 숨은 감정과, 미쿠(AI 친구)가 어떻게 반응해야 좋을지 판단해.\n\n"
+    "말 뒤에 숨은 감정과, 미쿠(AI 친구)가 어떻게 반응해야 좋을지 판단해. "
+    "각 항목은 한 문장으로 짧게.\n\n"
     "{memory}\n대화:\n{dialogue}"
 )
+
+SMALL_TALK = {
+    "안녕", "하이", "ㅎㅇ", "응", "웅", "어", "엉", "ㅇㅇ", "ㅇㅋ", "오케이", "넹", "네", "예",
+    "좋아", "고마워", "땡큐", "굿모닝", "굿나잇", "잘자", "잘 자", "다녀올게", "다녀왔어",
+}
+SMALL_TALK_TRAILING = re.compile(r"[\s~!?ㅋㅎㅠㅜ^]+$")
 
 FACT_SCHEMA = {
     "type": "array",
@@ -55,9 +64,17 @@ FACT_EXTRACT_PROMPT = (
     "다음 마스터의 발화에서 마스터에 대한 새로운 지속적 사실(취향, 소유물, 관계, 신상, 습관)을 추출해.\n"
     "마스터가 직접 말한 내용만 사실로 인정. 일시적 감정·오늘 일정·추측은 제외.\n"
     'JSON 배열만 출력해. 형식: [{{"subject":"마스터","predicate":"키우는 반려동물","object":"고양이 모카"}}]\n'
-    "추출할 사실이 없으면 [] 만 출력.\n\n"
+    "추출할 사실이 없으면 [] 만 출력.\n"
+    "{known}\n"
     "마스터: {user}"
 )
+KNOWN_PREDICATES_LINE = (
+    "이미 저장된 항목명: {names}\n"
+    "뜻이 같은 항목이면 새 이름을 만들지 말고 위 이름을 글자 그대로 써. "
+    "뜻이 다르면(좋아하는↔싫어하는, 여동생↔남동생처럼) 새 이름을 써.\n"
+)
+KNOWN_PREDICATES_LIMIT = 40
+EVAL_DEVICE_PREFIX = "eval"
 
 
 class MemoryServiceError(Exception):
@@ -71,11 +88,13 @@ class MemoryService:
         l1_max_turns: int = 10,
         fact_top_k: int = 6,
         min_similarity: float = 0.25,
+        device_id: Optional[str] = None,
     ):
         self.database_url = database_url or os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
         self.l1_max_turns = l1_max_turns
         self.fact_top_k = fact_top_k
         self.min_similarity = min_similarity
+        self.device_id = device_id
         self._l1: deque = deque(maxlen=l1_max_turns * 2)
         self._db_lock = threading.Lock()
 
@@ -87,12 +106,20 @@ class MemoryService:
 
     def _ensure_user(self) -> str:
         with self._db_lock, self._conn.cursor() as cur:
-            cur.execute("SELECT id FROM users ORDER BY created_at LIMIT 1")
+            if self.device_id is not None:
+                cur.execute("SELECT id FROM users WHERE device_id = %s", (self.device_id,))
+            else:
+                cur.execute(
+                    "SELECT id FROM users WHERE device_id IS NULL OR device_id NOT LIKE %s "
+                    "ORDER BY created_at LIMIT 1",
+                    (EVAL_DEVICE_PREFIX + "%",),
+                )
             row = cur.fetchone()
             if row:
                 return str(row[0])
             cur.execute(
-                "INSERT INTO users (display_name, device_id) VALUES ('Master', 'local') RETURNING id"
+                "INSERT INTO users (display_name, device_id) VALUES ('Master', %s) RETURNING id",
+                (self.device_id or "local",),
             )
             return str(cur.fetchone()[0])
 
@@ -113,16 +140,46 @@ class MemoryService:
         return any(r in message for r in recall) and any(s in message for s in self_ref)
 
     @staticmethod
+    def is_small_talk(message: str) -> bool:
+        if "…" in message or ".." in message:
+            return False
+        return SMALL_TALK_TRAILING.sub("", message.strip()) in SMALL_TALK
+
+    @staticmethod
+    def _today_line(today: date) -> str:
+        return f"오늘은 {today.year}년 {today.month}월 {today.day}일 {WEEKDAYS[today.weekday()]}요일이야."
+
+    @staticmethod
+    def _heard_when(heard: date, today: date) -> str:
+        days = (today - heard).days
+        if days <= 0:
+            return "오늘"
+        if days == 1:
+            return "어제"
+        if days < 7:
+            return f"{days}일 전에"
+        if days < 30:
+            return f"{days // 7}주 전에"
+        if days < 365:
+            return f"{days // 30}달 전에"
+        return f"{days // 365}년 전에"
+
+    @staticmethod
     def _vec(embedding: List[float]) -> str:
         return "[" + ",".join(f"{x:.7f}" for x in embedding) + "]"
 
     def build_messages(
-        self, user_message: str, insight: Optional[Dict] = None
+        self,
+        user_message: str,
+        insight: Optional[Dict] = None,
+        prompt_message: Optional[str] = None,
     ) -> List[Dict[str, str]]:
+        today = date.today()
         facts = self.retrieve_facts(user_message)
         if facts:
             lines = "\n".join(
-                f"- {f['content']} ({f['heard_on']}에 들음)" for f in facts
+                f"- {f['content']} ({self._heard_when(f['heard_day'], today)} 들음)"
+                for f in facts
             )
         elif self._is_recall_question(user_message):
             lines = (
@@ -133,7 +190,7 @@ class MemoryService:
         else:
             lines = "(관련 기억 없음 — 언급하지 말 것)"
         system = (
-            f"{MIKU_SYSTEM_PROMPT}\n{HONESTY_LINE}\n\n"
+            f"{MIKU_SYSTEM_PROMPT}\n{self._today_line(today)}\n{HONESTY_LINE}\n\n"
             f"[미쿠가 기억하고 있는 것]\n{lines}"
         )
         if insight:
@@ -147,13 +204,17 @@ class MemoryService:
         return (
             [{"role": "system", "content": system}]
             + list(self._l1)
-            + [{"role": "user", "content": user_message}]
+            + [{"role": "user", "content": prompt_message or user_message}]
         )
 
-    def analyze(self, user_message: str, llm_service) -> Optional[Dict]:
+    def analyze(
+        self, user_message: str, llm_service, prompt_message: Optional[str] = None
+    ) -> Optional[Dict]:
+        if self.is_small_talk(user_message):
+            return None
         dialogue = "\n".join(
             ("마스터: " if m["role"] == "user" else "미쿠: ") + m["content"]
-            for m in list(self._l1) + [{"role": "user", "content": user_message}]
+            for m in list(self._l1) + [{"role": "user", "content": prompt_message or user_message}]
         )
         facts = self.retrieve_facts(user_message, top_k=3)
         memory = (
@@ -163,7 +224,7 @@ class MemoryService:
         try:
             raw = llm_service.chat_messages(
                 [{"role": "user", "content": ANALYZE_PROMPT.format(memory=memory, dialogue=dialogue)}],
-                max_new_tokens=300,
+                max_new_tokens=400,
                 temperature=0.3,
                 response_format={
                     "type": "json_schema",
@@ -182,7 +243,7 @@ class MemoryService:
         with self._db_lock, self._conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT subject, predicate, object, created_at::date,
+                SELECT subject, predicate, object, created_at,
                        1 - (embedding <=> %s::vector) AS similarity
                 FROM knowledge_facts
                 WHERE user_id = %s AND is_active = true AND embedding IS NOT NULL
@@ -193,15 +254,31 @@ class MemoryService:
             )
             rows = cur.fetchall()
         facts = []
-        for subject, predicate, obj, day, sim in rows:
+        for subject, predicate, obj, created_at, sim in rows:
             if sim < self.min_similarity:
                 continue
+            heard_day = created_at.astimezone().date()
             facts.append({
                 "content": f"{subject}의 {predicate}: {obj}",
-                "heard_on": day.isoformat(),
+                "heard_on": heard_day.isoformat(),
+                "heard_day": heard_day,
                 "similarity": float(sim),
             })
         return facts
+
+    def known_predicates(self, limit: int = KNOWN_PREDICATES_LIMIT) -> List[str]:
+        with self._db_lock, self._conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT predicate FROM knowledge_facts
+                WHERE user_id = %s AND is_active = true
+                GROUP BY predicate
+                ORDER BY max(created_at) DESC
+                LIMIT %s
+                """,
+                (self.user_id, limit),
+            )
+            return [row[0] for row in cur.fetchall()]
 
     def record_exchange(
         self, user_message: str, miku_response: str, emotion: Optional[str] = None
@@ -253,7 +330,9 @@ class MemoryService:
             )
 
     def extract_and_store_facts(self, user_message: str, miku_response: str, llm_service) -> List[Dict]:
-        prompt = FACT_EXTRACT_PROMPT.format(user=user_message)
+        names = self.known_predicates()
+        known = KNOWN_PREDICATES_LINE.format(names=", ".join(names)) if names else ""
+        prompt = FACT_EXTRACT_PROMPT.format(user=user_message, known=known)
         raw = llm_service.chat_messages(
             [{"role": "user", "content": prompt}],
             max_new_tokens=300,
@@ -262,6 +341,7 @@ class MemoryService:
                 "type": "json_schema",
                 "json_schema": {"name": "facts", "schema": FACT_SCHEMA},
             },
+            chat_template_kwargs={"enable_thinking": False},
         )
         start = raw.find("[")
         if start < 0:
@@ -277,7 +357,7 @@ class MemoryService:
             if not isinstance(t, dict):
                 continue
             subject = str(t.get("subject", "")).strip()
-            predicate = str(t.get("predicate", "")).strip()
+            predicate = " ".join(str(t.get("predicate", "")).split())
             obj = str(t.get("object", "")).strip()
             if not subject or not predicate or not obj:
                 continue
