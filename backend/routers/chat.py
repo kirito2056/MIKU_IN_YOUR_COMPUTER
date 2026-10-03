@@ -42,10 +42,8 @@ def get_loaded_llm(request: Request):
     return llm_service
 
 
-def _memory_for(llm_service, use_memory: bool):
-    if not use_memory or not hasattr(llm_service, "chat_messages"):
-        return None
-    return get_memory_service()
+def _memory_enabled(llm_service, use_memory: bool) -> bool:
+    return use_memory and hasattr(llm_service, "chat_messages") and get_memory_service() is not None
 
 
 @router.post("/api/chat", response_model=ChatResponse)
@@ -58,7 +56,10 @@ async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm
             "temperature": request.temperature,
             "top_p": request.top_p,
         }
-        memory = _memory_for(llm_service, request.use_memory)
+        memory = (
+            get_memory_service().default_conversation()
+            if _memory_enabled(llm_service, request.use_memory) else None
+        )
         if memory is not None:
             insight = await asyncio.to_thread(
                 memory.analyze, request.message, llm_service, message
@@ -186,6 +187,7 @@ async def websocket_endpoint(websocket: WebSocket):
         await websocket.close()
         return
 
+    conversation = None
     try:
         while True:
             data = await websocket.receive_json()
@@ -212,7 +214,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     if data.get("use_vision", True):
                         user_message = _with_vision_context(user_message)
 
-                    memory = _memory_for(llm_service, data.get("use_memory", True))
+                    memory = None
+                    if _memory_enabled(llm_service, data.get("use_memory", True)):
+                        if conversation is None:
+                            conversation = get_memory_service().open_conversation()
+                        memory = conversation
                     insight = None
                     messages = None
                     if memory is not None:
@@ -285,3 +291,6 @@ async def websocket_endpoint(websocket: WebSocket):
             })
         except Exception:
             pass
+    finally:
+        if conversation is not None:
+            Thread(target=conversation.close, args=(llm_service,), daemon=True).start()

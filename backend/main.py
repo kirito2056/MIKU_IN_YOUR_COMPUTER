@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 load_dotenv()
 
 from services.llamacpp_service import get_llamacpp_service
+from services.memory_service import close_memory_service
 from services.tts_service import get_tts_service
 from services.vision_service import get_vision_service, VisionServiceError
 from routers import chat, tts, vision
@@ -76,6 +77,7 @@ async def lifespan(app: FastAPI):
     yield
 
     get_vision_service().stop()
+    close_memory_service(app.state.llm_service)
     if app.state.llm_service is not None:
         app.state.llm_service.unload_model()
         app.state.llm_service = None
