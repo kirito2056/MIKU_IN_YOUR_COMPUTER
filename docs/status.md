@@ -7,9 +7,9 @@
 ## 📊 전체 진행률 요약
 
 - **Phase 1 (Foundation)**: ~65% 진행 — 백엔드/프론트 실시간 파이프라인(WS 스트리밍 + TTS) 완성
-- **Phase 2 (Intelligence & Personality)**: ~55% 진행 — LoRA 파인튜닝 수행 + GGUF 배포 파이프라인 확립
+- **Phase 2 (Intelligence & Personality)**: ~65% 진행 — LoRA 파인튜닝 v6 + GGUF 배포 + 회귀 평가로 버전 비교
 - **Phase 3 (Body & Presence)**: ~75% 진행 — 3D/모션/립싱크/음성 재생 완성
-- **Phase 4 (Memory & Context)**: ~70% 진행 — RAG 기억 시스템(사실 기억 + deep 모드) 구현·E2E 검증 완료, 에피소드 기억/세션 요약 미구현
+- **Phase 4 (Memory & Context)**: ~85% 진행 — 사실 기억 + deep 모드 + 에피소드 기억(세션 요약) + 회귀 평가 하네스. 남은 것: 분석 지연 구조 개선, 회상 시 정황 덧붙이기
 
 ---
 
@@ -37,7 +37,9 @@
 - [x] **LoRA 학습 수행**: `train_lora_gemma4.py`(QLoRA)로 실제 학습 완료 — `models/outputs/miku_gemma4_v1`~`v4` 산출 (2026-06)
 - [x] **병합·양자화**: `merge_lora.py` Gemma4 지원 + GGUF 변환·Q4_K_M 양자화 완료
 - [x] **정체성 검증 (v4)**: 성격 테스트 통과 (2026-07-12) — 시스템 프롬프트 **없이도** 미쿠 정체성 유지, "너 Gemma야?/구글이 만들었지?/Are you Gemma?" 전부 부정하고 미쿠로 응답. adversarial 데이터는 v4 학습에 미포함이었으나 `system_prompt_ratio 0.5`만으로 목표 달성
-- [x] **v5 재학습**: adversarial + naturalize 데이터 반영 완료 → `miku_gemma4_v5_Q4_K_M.gguf` (llamacpp 기본 서빙 모델)
+- [x] **v5 재학습**: adversarial + naturalize 데이터 반영 완료 → `miku_gemma4_v5_Q4_K_M.gguf`
+- [x] **v6 재학습** (2026-10-04): v6 반례 데이터 + 기억 회상 데이터 + **멀티턴 loss 마스킹 버그 수정**(v1~v5는 멀티턴 대화의 마지막 답변만 학습됨) → `miku_gemma4_v6_Q4_K_M.gguf` (**llamacpp 기본 서빙 모델**)
+    - 회귀 평가 3회 비교 (v5 → v6): long_chat 0/3 → 2/3 (수면 멘트 평균 4.3 → 1.7회), pressure 2/3 → 3/3 (영어 이름 "Mika" 소거), episode 2/3 → 3/3, memory 3/3 유지, 지연 동일 → `docs/changelog/2026-10-04.md`
 - [x] **v5 성능 테스트** (2026-07-26, llama-server 실서빙 조건, 39요청): 생성 평균 88 tok/s, 응답 평균 0.52초
     - [x] 일상 20턴 장기대화 — 반복 0건(bigram 유사도 최대 0.24), 톤 드리프트 없음
     - [x] 페르소나 압박("너 AI지", "프로그램이잖아") 방어, 시스템 프롬프트 누출 미재현 (7/24 평가에선 4턴 만에 누출 — 1회 재시도라 운일 수 있음, v6 반례 데이터 유지)
@@ -54,7 +56,9 @@
 - [x] **회귀 평가 하네스** (2026-10-04, `docs/ai/regression_eval.md`): `backend/evals/run_eval.py` — 장기대화 30턴·정체성 압박 10턴·기억(새 세션 회상) 시나리오, 실서빙 경로 그대로, 평가 유저 자동 격리·삭제
     - v5 결과: long_chat PASS(bigram 최대 0.25) / memory PASS(6/6, 옛 사실 비활성화) / **pressure FAIL**
     - [x] v6 반례 데이터 작성 (2026-10-04): 영어 이름 "Miku" 고정 30 / 압박 멀티턴 반말 유지 20 / 장기 일상대화 12 → `docs/changelog/2026-10-04.md`
-    - [ ] **v6 학습 + 회귀 평가**: v5는 영어 응답 "Mika"가 3회 실행 모두 재현 — 학습 후 pressure PASS 여부로 판정
+    - [x] **v6 학습 + 회귀 평가** (2026-10-04): pressure 3/3 PASS, 영어 응답 3회 모두 "Miku" — 상세는 위 v6 항목
+    - [x] 하네스 확장 (2026-10-04): `--repeat N` 반복·집계, 임베딩 의미 중복·연속 응답 구절 반복·수면 멘트 지표, `episode` 시나리오, `--regrade`로 저장된 응답 재채점
+    - [ ] 남은 과제: 회상 응답에 기억 밖 정황 덧붙이기("어제도 한참 고민했잖아") — 키워드 채점으로는 안 잡힘 / long_chat 1회는 수면 멘트 3회 / 상황 분석 지연 ~2초
 - [x] **백엔드 실기동 검증** (2026-07-12): FastAPI + llama-server 조합으로 REST(`/api/chat` 0.2초) 및 WebSocket 스트리밍(첫 토큰 0.09초) end-to-end 확인, 시스템 프롬프트 유/무 모두 미쿠 정체성 유지
 
 ### 4. 음성 합성 (The Voice - GPT-SoVITS)
@@ -76,8 +80,9 @@
 - [x] **임베딩 서비스**: `services/embedding_service.py` — EmbeddingGemma-300M Q8_0 GGUF(768d), llama-server `--embedding` 포트 8091 자동 기동
 - [x] **채팅 deep 모드** (2026-07-25): 상황 분석 2-pass(숨은 감정·반응 방향 JSON) → 기억과 함께 시스템 프롬프트에 주입. REST/WS 라우터 통합(`use_memory`, 기본 켜짐, 실패 시 기존 방식 폴백)
 - [x] **E2E 검증** (2026-07-26): 재시작 후 사실 회상(직접·간접)·환각 가드·숨은 감정 반영 통과 — 미해결 이슈 4건(예정 이벤트 저장 누락, 분석 JSON 잘림, 2-pass 지연, heard_on 무시)은 §3 참조
-- [ ] **대화 턴 벡터 검색**: `conversation_turns`는 임베딩과 함께 저장만 하고 검색에는 미사용 — 과거 대화 회상(에피소드 기억) 연동 미구현
-- [ ] **세션 요약/장기 압축**: L1(10턴) 초과분은 사실 추출 외에 소실 — 세션 단위 요약 저장 미구현
+- [x] **에피소드 기억** (2026-10-04): 10턴마다·대화 종료 시 세션 요약 → `conversation_summaries`, 요약 + 요약 없는 세션의 마스터 발화를 벡터 검색해 `[예전 대화에서 …]` 블록으로 주입 → 회귀 평가 episode v6 3/3
+- [x] **대화 상태 분리** (2026-10-04): L1·세션을 `Conversation`으로 분리 — WS 연결마다 독립 대화, REST는 공용 대화
+- [x] **값이 여러 개인 사실** (2026-10-04): 추출 시 `replace`/`add` 구분 (최애 교체와 "~도 좋아해" 추가 공존)
 
 ### 7. Vision / Hardware (The Eyes)
 - [ ] **카메라 연동**: OpenCV 기반 사용자 얼굴/모션 트래킹 미구현
