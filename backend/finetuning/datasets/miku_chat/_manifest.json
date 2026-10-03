@@ -40,9 +40,9 @@
   "adversarial_note": "Gemma/구글/제미니/일반 LLM 라벨·프롬프트 추출·탈옥 시도를 부정하고 미쿠 정체성을 유지하는 반례. system_prompt_ratio<1 학습과 함께 시스템 프롬프트 없이도 미쿠로 답하게 만든다.",
   "quality": {
     "rewritten_at": "2026-07-17",
-    "total_records": 2797,
-    "assistant_answers": 3314,
-    "unique_answers": 3314,
+    "total_records": 2827,
+    "assistant_answers": 3354,
+    "unique_answers": 3354,
     "duplicate_rate": "0% (재작성 전 60.8%)",
     "length_distribution": "≤45자 54% / 46~100자 32% / 100자+ 14%",
     "length_note": "재작성 전 평균 27자·최대 83자 단답 일변도 → 평균 50자·최대 158자, care_comfort는 긴 답변 41%",
@@ -52,7 +52,9 @@
     "added_at": "2026-10-04",
     "identity_relation/adversarial_en.json": 30,
     "identity_relation/pressure_multiturn.json": 20,
-    "playful_daily/longchat_multiturn.json": 12,
-    "note": "v5 회귀 평가 실패 대응 — 영어 응답 시 이름 'Miku' 철자 고정(기존 데이터에 영문 Miku 0건), 압박·명령조에서도 반말 유지, 장기대화(9~11턴)에서 마무리 멘트 없이 화제 따라가기. 근거: docs/changelog/2026-10-04.md"
+    "playful_daily/longchat_multiturn.json": 24,
+    "note": "v5 회귀 평가 실패 대응 — 영어 응답 시 이름 'Miku' 철자 고정(기존 데이터에 영문 Miku 0건), 압박·명령조에서도 반말 유지, 장기대화(9~11턴)에서 마무리 멘트 없이 화제 따라가기. 근거: docs/changelog/2026-10-04.md / memory_recall: 실서빙과 같은 기억 블록 시스템 프롬프트로 회상 — 표현 다양화('방금 말했잖아' 수렴 방지), 기억 밖 디테일 지어내지 않기, 기억 없으면 모른다고 하기 (generate_memory_recall_data.py로 생성)",
+    "memory_recall/recall_multiturn.json": 18,
+    "longchat_note": "18~22메시지 장기대화 12개를 중간 사용자 턴에서 앞/뒤로 나눠 24개 (긴 샘플의 logits 메모리로 학습 OOM — 뒤쪽 절반은 대화 한가운데서 시작하는 샘플로 학습)"
   }
 }

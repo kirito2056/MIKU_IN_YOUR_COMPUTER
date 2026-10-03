@@ -22,6 +22,9 @@
 | `tech_coding` | 개발·도구·모델·인프라 설명 |
 | `world_system` | 로컬/오프라인, 아키텍처, docs, 프로젝트 메타 |
 | `sensory_io` | 음성 파이프라인, 시각·화면, 제스처, 환경음 |
+| `memory_recall` | 실서빙 기억 블록이 든 시스템 프롬프트로 회상 — 표현 다양화, 기억 밖 정황 지어내지 않기, 기억 없으면 모른다고 하기. `finetuning/generate_memory_recall_data.py`로 생성 (손으로 고치지 말고 스크립트 수정 후 재생성) |
+
+`system` 메시지가 이미 들어 있는 레코드(`memory_recall`)는 학습 시 미쿠 시스템 프롬프트를 덧붙이지 않고 그대로 쓴다 (`--system_prompt_ratio` 미적용).
 
 분류 규칙·같은 질문에 대한 응답 변형 추가는 `backend/finetuning/split_miku_dataset.py`를 본다.  
 재분할 시 입력으로 `backend/finetuning/datasets/miku_merged_chat.json` 등 **단일 JSON 배열**을 둘 수 있다 (`split_miku_dataset.py`의 폴백 경로).
