@@ -112,13 +112,13 @@ Docker Desktop을 쓰지 않을 때만 [PostgreSQL 17 Windows 설치](https://ww
 | `007_knowledge.sql` | knowledge_facts |
 | `008_diary_media.sql` | diary_entries, media_assets |
 | `009_system.sql` | system_logs, usage_patterns |
-| `010_indexes.sql` | HNSW (cosine) |
+| `010_indexes.sql` | embedding 컬럼 `vector(768)` 변환 + HNSW (cosine) |
 | `011_seed_dev.sql` | dev Master 사용자 |
 
 ## 벡터 검색
 
 - 거리: **cosine** (`vector_cosine_ops`)
-- 임베딩 차원: **768** (`embedding_vec` domain)
+- 임베딩 차원: **768**. 테이블 생성 시 `embedding_vec` domain을 쓰지만, pgvector 인덱스는 domain 컬럼의 차원을 읽지 못해서(`column does not have dimensions`) `010`에서 `vector(768)`로 바꾼 뒤 인덱스를 만든다
 
 ## RAG 검색 예시
 

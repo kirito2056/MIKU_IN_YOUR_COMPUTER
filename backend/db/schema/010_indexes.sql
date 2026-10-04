@@ -1,6 +1,12 @@
 -- pgvector 인덱스 — docs/backend/vector_search_optimization.md §2.3
 -- HNSW: 빈 테이블에서도 생성 가능 (로컬 dev). 데이터 1만+ 건이면 파라미터 튜닝.
 
+ALTER TABLE conversation_turns ALTER COLUMN embedding TYPE vector(768);
+ALTER TABLE conversation_summaries ALTER COLUMN embedding TYPE vector(768);
+ALTER TABLE knowledge_facts ALTER COLUMN embedding TYPE vector(768);
+ALTER TABLE diary_entries ALTER COLUMN embedding TYPE vector(768);
+ALTER TABLE media_assets ALTER COLUMN embedding TYPE vector(768);
+
 CREATE INDEX IF NOT EXISTS conversation_turns_embedding_hnsw_idx
     ON conversation_turns
     USING hnsw (embedding vector_cosine_ops)
