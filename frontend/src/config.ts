@@ -9,5 +9,5 @@ export const BACKEND_WS_URL =
 export const BACKEND_HTTP_URL =
   import.meta.env.VITE_BACKEND_HTTP_URL?.trim() || DEFAULT_HTTP
 
-export const WS_RECONNECT_MAX = 10
-export const WS_RECONNECT_INTERVAL_MS = 5000
+export const WS_RECONNECT_BASE_MS = 1000
+export const WS_RECONNECT_MAX_MS = 30000

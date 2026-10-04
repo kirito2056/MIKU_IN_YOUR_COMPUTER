@@ -10,9 +10,16 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes
 }
 
-/** WebSocket TTS 청크(base64) 재생 + 립싱크·말하기 모션 트리거 */
+let stopCurrent: (() => void) | null = null
+
+export function stopCurrentPlayback(): void {
+  stopCurrent?.()
+}
+
 export async function playOggFromBase64Chunks(chunks: string[]): Promise<void> {
   if (chunks.length === 0) return
+
+  stopCurrentPlayback()
 
   const parts = chunks.map(base64ToBytes)
   const total = parts.reduce((sum, part) => sum + part.length, 0)
@@ -28,20 +35,30 @@ export async function playOggFromBase64Chunks(chunks: string[]): Promise<void> {
   const avatar = useAvatarStore.getState()
 
   let rafId = 0
-  const stopLipSyncLoop = () => {
-    if (rafId) cancelAnimationFrame(rafId)
-    rafId = 0
+  let stopped = false
+  let source: AudioBufferSourceNode | null = null
+  let resolveEnded: (() => void) | null = null
+
+  const stop = () => {
+    stopped = true
+    if (source) {
+      source.onended = null
+      source.stop()
+    }
+    resolveEnded?.()
   }
+  stopCurrent = stop
 
   try {
     const arrayBuffer = await blob.arrayBuffer()
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer)
+    if (stopped) return
 
     const analyser = ctx.createAnalyser()
     analyser.fftSize = 2048
     analyser.smoothingTimeConstant = 0.35
 
-    const source = ctx.createBufferSource()
+    source = ctx.createBufferSource()
     source.buffer = audioBuffer
     source.connect(analyser)
     analyser.connect(ctx.destination)
@@ -50,16 +67,23 @@ export async function playOggFromBase64Chunks(chunks: string[]): Promise<void> {
       avatar.setLipSync(computeLipSync(analyser))
       rafId = requestAnimationFrame(tick)
     }
-    tick()
 
-    source.start(0)
-    await new Promise<void>((resolve) => {
-      source.onended = () => resolve()
+    const ended = new Promise<void>((resolve) => {
+      resolveEnded = resolve
     })
+    source.onended = () => resolveEnded?.()
+
+    avatar.setSpeaking(true)
+    tick()
+    source.start(0)
+    await ended
   } finally {
-    stopLipSyncLoop()
-    avatar.resetLipSync()
-    avatar.setSpeaking(false)
+    if (rafId) cancelAnimationFrame(rafId)
+    if (stopCurrent === stop) {
+      stopCurrent = null
+      avatar.resetLipSync()
+      avatar.setSpeaking(false)
+    }
     void ctx.close()
   }
 }

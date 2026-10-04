@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BACKEND_WS_URL,
-  WS_RECONNECT_INTERVAL_MS,
-  WS_RECONNECT_MAX,
+  WS_RECONNECT_BASE_MS,
+  WS_RECONNECT_MAX_MS,
 } from '../config'
 import { playOggFromBase64Chunks } from '../utils/playAudio'
 
@@ -44,6 +44,7 @@ export function useChatWebSocket() {
   const pendingReject = useRef<((err: Error) => void) | null>(null)
   const streamCallbacksRef = useRef<StreamCallbacks | undefined>(undefined)
   const audioChunksRef = useRef<string[]>([])
+  const playbackId = useRef(0)
   const unmounted = useRef(false)
 
   const [status, setStatus] = useState<ConnectionStatus>('connecting')
@@ -71,6 +72,7 @@ export function useChatWebSocket() {
   }, [])
 
   const finishAudio = useCallback(async () => {
+    const id = playbackId.current
     const chunks = audioChunksRef.current
     audioChunksRef.current = []
     if (chunks.length === 0) {
@@ -80,11 +82,15 @@ export function useChatWebSocket() {
     try {
       await playOggFromBase64Chunks(chunks)
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : '오디오 재생에 실패했습니다.'
-      setTtsError(msg)
+      if (id === playbackId.current) {
+        const msg =
+          err instanceof Error ? err.message : '오디오 재생에 실패했습니다.'
+        setTtsError(msg)
+      }
     } finally {
-      setIsSpeaking(false)
+      if (id === playbackId.current) {
+        setIsSpeaking(false)
+      }
     }
   }, [])
 
@@ -138,6 +144,7 @@ export function useChatWebSocket() {
       }
 
       if (data.type === 'audio_start') {
+        playbackId.current += 1
         audioChunksRef.current = []
         setIsSpeaking(true)
         setTtsError(null)
@@ -161,14 +168,7 @@ export function useChatWebSocket() {
       }
 
       if (data.type === 'error') {
-        setStatus('error')
-        setStatusMessage(data.message)
-        if (pendingReject.current) {
-          pendingReject.current(new Error(data.message))
-          pendingResolve.current = null
-          pendingReject.current = null
-          streamCallbacksRef.current = undefined
-        }
+        clearPending(new Error(data.message))
       }
     }
 
@@ -179,21 +179,19 @@ export function useChatWebSocket() {
       setIsSpeaking(false)
       audioChunksRef.current = []
 
-      if (reconnectAttempts.current >= WS_RECONNECT_MAX) {
-        setStatus('error')
-        setStatusMessage('재연결 실패 (최대 횟수 초과)')
-        return
-      }
-
+      const delay = Math.min(
+        WS_RECONNECT_BASE_MS * 2 ** reconnectAttempts.current,
+        WS_RECONNECT_MAX_MS,
+      )
       reconnectAttempts.current += 1
       setStatus('disconnected')
       setStatusMessage(
-        `재연결 중… (${reconnectAttempts.current}/${WS_RECONNECT_MAX})`,
+        `재연결 중… (${reconnectAttempts.current}번째, ${Math.round(delay / 1000)}초 후)`,
       )
 
       reconnectTimer.current = setTimeout(() => {
         connect()
-      }, WS_RECONNECT_INTERVAL_MS)
+      }, delay)
     }
 
     ws.onerror = () => {
