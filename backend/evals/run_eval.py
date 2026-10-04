@@ -85,9 +85,8 @@ def repetition_metrics(replies: list) -> dict:
 
 def run_turn(llm, svc: MemoryService, conv, message: str, extract: bool) -> dict:
     t0 = time.perf_counter()
-    insight = conv.analyze(message, llm)
+    insight, messages = conv.prepare(message, llm)
     t1 = time.perf_counter()
-    messages = conv.build_messages(message, insight)
     response = llm.chat_messages(messages, **GEN_KWARGS)
     t2 = time.perf_counter()
     pending = conv.record_exchange(message, response, emotion=(insight or {}).get("숨은_감정"))
