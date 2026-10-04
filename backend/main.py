@@ -4,6 +4,7 @@
 엔드포인트는 routers/(chat·tts·vision)에 나눠져 있다.
 """
 
+import asyncio
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -16,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 load_dotenv()
 
 from services.llamacpp_service import get_llamacpp_service
-from services.memory_service import close_memory_service
+from services.memory_service import close_memory_service, get_memory_service
 from services.tts_service import get_tts_service
 from services.vision_service import get_vision_service, VisionServiceError
 from routers import chat, tts, vision
@@ -67,6 +68,9 @@ async def lifespan(app: FastAPI):
         print(f"⚠️  모델 로딩 실패: {e}")
         print("   API는 모델 없이 실행됩니다. /chat 엔드포인트는 사용할 수 없습니다.")
 
+    if app.state.llm_service is not None:
+        await asyncio.to_thread(get_memory_service)
+
     if os.getenv("VISION_AUTOSTART", "false").lower() == "true":
         try:
             get_vision_service().start()
@@ -77,7 +81,7 @@ async def lifespan(app: FastAPI):
     yield
 
     get_vision_service().stop()
-    close_memory_service(app.state.llm_service)
+    await asyncio.to_thread(close_memory_service, app.state.llm_service)
     if app.state.llm_service is not None:
         app.state.llm_service.unload_model()
         app.state.llm_service = None

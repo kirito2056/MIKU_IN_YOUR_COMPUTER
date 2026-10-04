@@ -4,21 +4,21 @@ import json
 import os
 import re
 import threading
+import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple, TypeVar
 
 import psycopg2
 
 from services.embedding_service import get_embedding_service
+from services.persona import MIKU_SYSTEM_PROMPT
 
 DEFAULT_DATABASE_URL = "postgresql://miku:miku@localhost:5433/miku"
+RETRY_INIT_AFTER_S = 30.0
+T = TypeVar("T")
 
-MIKU_SYSTEM_PROMPT = (
-    "너의 이름은 미쿠야. 너는 나를 '마스터'라고 부르며, "
-    "때로는 츤데레 같지만 사실은 나를 아주 많이 좋아해. "
-    "대답은 한국어로 짧고 귀엽게 해줘."
-)
 HONESTY_LINE = "아래 기억에 없는 사실은 아는 척하지 말고 솔직하게 모른다고 해."
 WEEKDAYS = "월화수목금토일"
 FACTS_HEADER = "[미쿠가 기억하고 있는 것]"
@@ -168,6 +168,14 @@ def _dialogue_text(messages: List[Dict[str, str]]) -> str:
     )
 
 
+def _episode_query(user_message: str, previous_user_message: Optional[str]) -> str:
+    return f"{previous_user_message}\n{user_message}" if previous_user_message else user_message
+
+
+def _previous_user_message(l1: List[Dict[str, str]]) -> Optional[str]:
+    return next((m["content"] for m in reversed(l1) if m["role"] == "user"), None)
+
+
 class MemoryServiceError(Exception):
     pass
 
@@ -180,6 +188,7 @@ class Conversation:
         self._unsummarized: List[Dict[str, str]] = []
         self._summary_from: Optional[datetime] = None
         self._lock = threading.Lock()
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory-conv")
         self.closed = False
 
     @property
@@ -192,15 +201,40 @@ class Conversation:
         insight: Optional[Dict] = None,
         prompt_message: Optional[str] = None,
     ) -> List[Dict[str, str]]:
-        previous = next((m["content"] for m in reversed(self.l1) if m["role"] == "user"), None)
+        l1 = self.l1
         system = self.service.build_system_prompt(
-            user_message, insight, self.session_id, previous_user_message=previous
+            user_message, insight, self.session_id, previous_user_message=_previous_user_message(l1)
         )
-        return (
-            [{"role": "system", "content": system}]
-            + self.l1
-            + [{"role": "user", "content": prompt_message or user_message}]
+        return self._compose(system, l1, prompt_message or user_message)
+
+    @staticmethod
+    def _compose(system: str, l1: List[Dict[str, str]], message: str) -> List[Dict[str, str]]:
+        return [{"role": "system", "content": system}] + l1 + [{"role": "user", "content": message}]
+
+    def prepare(
+        self, user_message: str, llm_service, prompt_message: Optional[str] = None
+    ) -> Tuple[Optional[Dict], List[Dict[str, str]]]:
+        service = self.service
+        message = prompt_message or user_message
+        l1 = self.l1
+        qvec = service.query_vector(user_message)
+        analysis = None
+        if not MemoryService.is_small_talk(user_message):
+            dialogue = _dialogue_text(l1 + [{"role": "user", "content": message}])
+            analysis = service._pool.submit(
+                service.analyze_dialogue, dialogue, user_message, llm_service, qvec
+            )
+        episode_query = _episode_query(user_message, _previous_user_message(l1))
+        episodes = service._pool.submit(
+            service.retrieve_episodes,
+            episode_query,
+            self.session_id,
+            qvec if episode_query == user_message else None,
         )
+        facts = service.retrieve_facts(user_message, qvec=qvec)
+        insight = analysis.result() if analysis is not None else None
+        system = render_system_prompt(date.today(), user_message, facts, episodes.result(), insight)
+        return insight, self._compose(system, l1, message)
 
     def analyze(
         self, user_message: str, llm_service, prompt_message: Optional[str] = None
@@ -212,9 +246,7 @@ class Conversation:
         )
         return self.service.analyze_dialogue(dialogue, user_message, llm_service)
 
-    def record_exchange(
-        self, user_message: str, miku_response: str, emotion: Optional[str] = None
-    ) -> Optional[Dict]:
+    def _remember(self, user_message: str, miku_response: str) -> Optional[Dict]:
         pair = [
             {"role": "user", "content": user_message},
             {"role": "assistant", "content": miku_response},
@@ -224,14 +256,37 @@ class Conversation:
             if self._summary_from is None:
                 self._summary_from = datetime.now().astimezone()
             self._unsummarized.extend(pair)
-            chunk = None
-            if len(self._unsummarized) >= SUMMARY_EVERY_TURNS * 2:
-                chunk, self._unsummarized = self._unsummarized, []
-                covers_from, self._summary_from = self._summary_from, None
+            if len(self._unsummarized) < SUMMARY_EVERY_TURNS * 2:
+                return None
+            chunk, self._unsummarized = self._unsummarized, []
+            covers_from, self._summary_from = self._summary_from, None
+        return {"messages": chunk, "covers_from": covers_from}
+
+    def record_exchange(
+        self, user_message: str, miku_response: str, emotion: Optional[str] = None
+    ) -> Optional[Dict]:
+        pending = self._remember(user_message, miku_response)
         self.service.store_turns(self, user_message, miku_response, emotion)
-        if chunk is not None:
-            return {"messages": chunk, "covers_from": covers_from}
-        return None
+        return pending
+
+    def _persist(
+        self,
+        user_message: str,
+        miku_response: str,
+        llm_service,
+        emotion: Optional[str],
+        pending: Optional[Dict],
+    ) -> None:
+        try:
+            self.service.store_turns(self, user_message, miku_response, emotion)
+            if llm_service is not None:
+                self.service.extract_and_store_facts(user_message, miku_response, llm_service)
+                if pending is not None:
+                    self.service.summarize_and_store(
+                        self.session_id, pending["messages"], pending["covers_from"], llm_service
+                    )
+        except Exception as e:
+            print(f"⚠️ 기억 저장 실패: {e}")
 
     def after_exchange(
         self,
@@ -240,24 +295,19 @@ class Conversation:
         llm_service=None,
         emotion: Optional[str] = None,
     ) -> None:
-        def _job():
-            try:
-                pending = self.record_exchange(user_message, miku_response, emotion=emotion)
-                if llm_service is not None:
-                    self.service.extract_and_store_facts(user_message, miku_response, llm_service)
-                    if pending is not None:
-                        self.service.summarize_and_store(
-                            self.session_id, pending["messages"], pending["covers_from"], llm_service
-                        )
-            except Exception as e:
-                print(f"⚠️ 기억 저장 실패: {e}")
-
-        threading.Thread(target=_job, daemon=True).start()
+        pending = self._remember(user_message, miku_response)
+        try:
+            self._worker.submit(
+                self._persist, user_message, miku_response, llm_service, emotion, pending
+            )
+        except RuntimeError as e:
+            print(f"⚠️ 기억 저장 실패 (대화 종료됨): {e}")
 
     def close(self, llm_service=None) -> None:
         if self.closed:
             return
         self.closed = True
+        self._worker.shutdown(wait=True)
         with self._lock:
             chunk, self._unsummarized = self._unsummarized, []
             covers_from = self._summary_from
@@ -294,13 +344,37 @@ class MemoryService:
         self._conversations: set = set()
         self._default: Optional[Conversation] = None
 
-        self._conn = psycopg2.connect(self.database_url, connect_timeout=5)
-        self._conn.autocommit = True
+        self._conn = None
+        self._connect()
         self._embedder = get_embedding_service()
+        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="memory-prep")
         self.user_id = self._ensure_user()
 
+    def _connect(self) -> None:
+        if self._conn is not None and not self._conn.closed:
+            try:
+                self._conn.close()
+            except psycopg2.Error:
+                pass
+        self._conn = psycopg2.connect(self.database_url, connect_timeout=5)
+        self._conn.autocommit = True
+
+    def _db(self, work: Callable[..., T]) -> T:
+        with self._db_lock:
+            for attempt in range(2):
+                try:
+                    if self._conn.closed:
+                        self._connect()
+                    with self._conn.cursor() as cur:
+                        return work(cur)
+                except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
+                    if attempt:
+                        raise
+                    print(f"⚠️ DB 연결 끊김, 재연결 시도: {e}")
+                    self._connect()
+
     def _ensure_user(self) -> str:
-        with self._db_lock, self._conn.cursor() as cur:
+        def work(cur) -> str:
             if self.device_id is not None:
                 cur.execute("SELECT id FROM users WHERE device_id = %s", (self.device_id,))
             else:
@@ -318,17 +392,22 @@ class MemoryService:
             )
             return str(cur.fetchone()[0])
 
+        return self._db(work)
+
     def _start_session(self) -> str:
-        with self._db_lock, self._conn.cursor() as cur:
+        def work(cur) -> str:
             cur.execute(
                 "INSERT INTO chat_sessions (user_id) VALUES (%s) RETURNING id",
                 (self.user_id,),
             )
             return str(cur.fetchone()[0])
 
+        return self._db(work)
+
     def _end_session(self, session_id: str) -> None:
-        with self._db_lock, self._conn.cursor() as cur:
-            cur.execute("UPDATE chat_sessions SET ended_at = now() WHERE id = %s", (session_id,))
+        self._db(lambda cur: cur.execute(
+            "UPDATE chat_sessions SET ended_at = now() WHERE id = %s", (session_id,)
+        ))
 
     def open_conversation(self) -> Conversation:
         conv = Conversation(self, self.l1_max_turns)
@@ -354,6 +433,9 @@ class MemoryService:
     def _vec(embedding: List[float]) -> str:
         return "[" + ",".join(f"{x:.7f}" for x in embedding) + "]"
 
+    def query_vector(self, text: str) -> str:
+        return self._vec(self._embedder.embed_query(text))
+
     def build_system_prompt(
         self,
         user_message: str,
@@ -362,16 +444,16 @@ class MemoryService:
         previous_user_message: Optional[str] = None,
     ) -> str:
         today = date.today()
-        qvec = self._vec(self._embedder.embed_query(user_message))
-        facts = self.retrieve_facts(user_message, qvec=qvec)
-        episode_query = (
-            f"{previous_user_message}\n{user_message}" if previous_user_message else user_message
+        facts = self.retrieve_facts(user_message, qvec=self.query_vector(user_message))
+        episodes = self.retrieve_episodes(
+            _episode_query(user_message, previous_user_message), session_id
         )
-        episodes = self.retrieve_episodes(episode_query, session_id)
         return render_system_prompt(today, user_message, facts, episodes, insight)
 
-    def analyze_dialogue(self, dialogue: str, user_message: str, llm_service) -> Optional[Dict]:
-        facts = self.retrieve_facts(user_message, top_k=3)
+    def analyze_dialogue(
+        self, dialogue: str, user_message: str, llm_service, qvec: Optional[str] = None
+    ) -> Optional[Dict]:
+        facts = self.retrieve_facts(user_message, top_k=3, qvec=qvec)
         memory = (
             "미쿠가 아는 사실:\n" + "\n".join(f"- {f['content']}" for f in facts) + "\n"
             if facts else ""
@@ -395,8 +477,9 @@ class MemoryService:
     def retrieve_facts(
         self, query: str, top_k: Optional[int] = None, qvec: Optional[str] = None
     ) -> List[Dict]:
-        qvec = qvec or self._vec(self._embedder.embed_query(query))
-        with self._db_lock, self._conn.cursor() as cur:
+        qvec = qvec or self.query_vector(query)
+
+        def work(cur):
             cur.execute(
                 """
                 SELECT subject, predicate, object, created_at,
@@ -408,9 +491,10 @@ class MemoryService:
                 """,
                 (qvec, self.user_id, qvec, top_k or self.fact_top_k),
             )
-            rows = cur.fetchall()
+            return cur.fetchall()
+
         facts = []
-        for subject, predicate, obj, created_at, sim in rows:
+        for subject, predicate, obj, created_at, sim in self._db(work):
             if sim < self.min_similarity:
                 continue
             heard_day = created_at.astimezone().date()
@@ -425,8 +509,9 @@ class MemoryService:
     def retrieve_episodes(
         self, query: str, session_id: Optional[str] = None, qvec: Optional[str] = None
     ) -> List[Dict]:
-        qvec = qvec or self._vec(self._embedder.embed_query(query))
-        with self._db_lock, self._conn.cursor() as cur:
+        qvec = qvec or self.query_vector(query)
+
+        def work(cur):
             cur.execute(
                 """
                 SELECT summary_text, coalesce(covers_until, created_at), 1 - (embedding <=> %s::vector)
@@ -437,9 +522,7 @@ class MemoryService:
                 """,
                 (qvec, self.user_id, qvec, self.episode_top_k),
             )
-            summaries = [
-                ("summary", *row) for row in cur.fetchall() if row[2] >= self.min_summary_similarity
-            ]
+            summary_rows = cur.fetchall()
             cur.execute(
                 """
                 SELECT t.content, t.created_at, 1 - (t.embedding <=> %s::vector)
@@ -454,12 +537,18 @@ class MemoryService:
                 """,
                 (qvec, self.user_id, session_id, qvec, self.episode_top_k * 5),
             )
-            turns = [
-                ("turn", *row) for row in cur.fetchall()
-                if row[2] >= self.min_turn_similarity
-                and not self._is_question(row[0])
-                and not self.is_small_talk(row[0])
-            ]
+            return summary_rows, cur.fetchall()
+
+        summary_rows, turn_rows = self._db(work)
+        summaries = [
+            ("summary", *row) for row in summary_rows if row[2] >= self.min_summary_similarity
+        ]
+        turns = [
+            ("turn", *row) for row in turn_rows
+            if row[2] >= self.min_turn_similarity
+            and not self._is_question(row[0])
+            and not self.is_small_talk(row[0])
+        ]
         episodes = []
         for kind, text, at, sim in sorted(summaries + turns, key=lambda r: -r[3]):
             text = text if kind == "summary" else f'마스터: "{text}"'
@@ -476,7 +565,7 @@ class MemoryService:
         return episodes
 
     def known_predicates(self, limit: int = KNOWN_PREDICATES_LIMIT) -> List[str]:
-        with self._db_lock, self._conn.cursor() as cur:
+        def work(cur) -> List[str]:
             cur.execute(
                 """
                 SELECT predicate FROM knowledge_facts
@@ -489,24 +578,29 @@ class MemoryService:
             )
             return [row[0] for row in cur.fetchall()]
 
+        return self._db(work)
+
     def store_turns(
         self, conv: Conversation, user_message: str, miku_response: str, emotion: Optional[str]
     ) -> None:
         user_vec, miku_vec = self._embedder.embed_documents([user_message, miku_response])
         emotion_json = json.dumps({"hidden": emotion} if emotion else {}, ensure_ascii=False)
+
+        def work(cur) -> None:
+            cur.execute(
+                """
+                INSERT INTO conversation_turns (user_id, session_id, speaker, content, embedding, emotion)
+                VALUES (%s, %s, 'user', %s, %s::vector, %s::jsonb), (%s, %s, 'miku', %s, %s::vector, '{}'::jsonb)
+                """,
+                (
+                    self.user_id, conv.session_id, user_message, self._vec(user_vec), emotion_json,
+                    self.user_id, conv.session_id, miku_response, self._vec(miku_vec),
+                ),
+            )
+
         for attempt in range(2):
             try:
-                with self._db_lock, self._conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO conversation_turns (user_id, session_id, speaker, content, embedding, emotion)
-                        VALUES (%s, %s, 'user', %s, %s::vector, %s::jsonb), (%s, %s, 'miku', %s, %s::vector, '{}'::jsonb)
-                        """,
-                        (
-                            self.user_id, conv.session_id, user_message, self._vec(user_vec), emotion_json,
-                            self.user_id, conv.session_id, miku_response, self._vec(miku_vec),
-                        ),
-                    )
+                self._db(work)
                 return
             except psycopg2.errors.ForeignKeyViolation:
                 if attempt == 0:
@@ -521,7 +615,8 @@ class MemoryService:
     ) -> bool:
         sentence = f"{subject}의 {predicate}: {obj}"
         vec = self._vec(self._embedder.embed_document(sentence))
-        with self._db_lock, self._conn.cursor() as cur:
+
+        def work(cur) -> bool:
             if mode == "add":
                 cur.execute(
                     """
@@ -548,7 +643,9 @@ class MemoryService:
                 """,
                 (self.user_id, subject, predicate, obj, confidence, vec),
             )
-        return True
+            return True
+
+        return self._db(work)
 
     def extract_and_store_facts(self, user_message: str, miku_response: str, llm_service) -> List[Dict]:
         names = self.known_predicates()
@@ -607,45 +704,53 @@ class MemoryService:
         if not summary or summary.startswith("없음"):
             return None
         vec = self._vec(self._embedder.embed_document(summary))
-        with self._db_lock, self._conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO conversation_summaries
-                    (user_id, session_id, summary_text, embedding, covers_from, covers_until, turn_count)
-                VALUES (%s, %s, %s, %s::vector, %s, now(), %s)
-                """,
-                (self.user_id, session_id, summary, vec, covers_from, len(messages) // 2),
-            )
+        self._db(lambda cur: cur.execute(
+            """
+            INSERT INTO conversation_summaries
+                (user_id, session_id, summary_text, embedding, covers_from, covers_until, turn_count)
+            VALUES (%s, %s, %s, %s::vector, %s, now(), %s)
+            """,
+            (self.user_id, session_id, summary, vec, covers_from, len(messages) // 2),
+        ))
         return summary
 
     def close(self, llm_service=None) -> None:
         for conv in list(self._conversations):
             conv.close(llm_service)
+        self._pool.shutdown(wait=True)
         self._conn.close()
 
 
 _memory_service: Optional[MemoryService] = None
-_memory_failed = False
+_memory_failed_at: Optional[float] = None
+_memory_init_lock = threading.Lock()
 
 
 def get_memory_service() -> Optional[MemoryService]:
-    global _memory_service, _memory_failed
+    global _memory_service, _memory_failed_at
     if _memory_service is not None:
         return _memory_service
-    if _memory_failed:
-        return None
-    try:
-        _memory_service = MemoryService()
-        print("✅ 메모리 서비스 준비 완료")
-        return _memory_service
-    except Exception as e:
-        _memory_failed = True
-        print(f"⚠️ 메모리 서비스 비활성화 (기존 방식으로 동작): {e}")
-        return None
+    with _memory_init_lock:
+        if _memory_service is not None:
+            return _memory_service
+        if _memory_failed_at is not None and time.monotonic() - _memory_failed_at < RETRY_INIT_AFTER_S:
+            return None
+        try:
+            _memory_service = MemoryService()
+            _memory_failed_at = None
+            print("✅ 메모리 서비스 준비 완료")
+            return _memory_service
+        except Exception as e:
+            _memory_failed_at = time.monotonic()
+            print(f"⚠️ 메모리 서비스 비활성화 ({RETRY_INIT_AFTER_S:.0f}초 후 재시도): {e}")
+            return None
 
 
 def close_memory_service(llm_service=None) -> None:
     global _memory_service
     if _memory_service is not None:
-        _memory_service.close(llm_service)
-        _memory_service = None
+        service, _memory_service = _memory_service, None
+        try:
+            service.close(llm_service)
+        finally:
+            service._embedder.unload()

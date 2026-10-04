@@ -12,6 +12,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from pydantic import ValidationError
 
 from schemas.chat import ChatRequest, ChatResponse
 from services.memory_service import get_memory_service
@@ -42,8 +43,10 @@ def get_loaded_llm(request: Request):
     return llm_service
 
 
-def _memory_enabled(llm_service, use_memory: bool) -> bool:
-    return use_memory and hasattr(llm_service, "chat_messages") and get_memory_service() is not None
+async def _memory_service_for(llm_service, use_memory: bool):
+    if not use_memory or not hasattr(llm_service, "chat_messages"):
+        return None
+    return await asyncio.to_thread(get_memory_service)
 
 
 @router.post("/api/chat", response_model=ChatResponse)
@@ -56,16 +59,14 @@ async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm
             "temperature": request.temperature,
             "top_p": request.top_p,
         }
+        memory_service = await _memory_service_for(llm_service, request.use_memory)
         memory = (
-            get_memory_service().default_conversation()
-            if _memory_enabled(llm_service, request.use_memory) else None
+            await asyncio.to_thread(memory_service.default_conversation)
+            if memory_service is not None else None
         )
         if memory is not None:
-            insight = await asyncio.to_thread(
-                memory.analyze, request.message, llm_service, message
-            )
-            messages = await asyncio.to_thread(
-                memory.build_messages, request.message, insight, message
+            insight, messages = await asyncio.to_thread(
+                memory.prepare, request.message, llm_service, message
             )
             response = await asyncio.to_thread(
                 llm_service.chat_messages, messages, **gen_kwargs
@@ -204,10 +205,26 @@ async def websocket_endpoint(websocket: WebSocket):
                     continue
 
                 try:
+                    params = ChatRequest(
+                        message=user_message,
+                        **{
+                            key: data[key]
+                            for key in ("max_new_tokens", "temperature", "top_p")
+                            if key in data
+                        },
+                    )
+                except ValidationError as e:
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": f"잘못된 요청 파라미터: {e}"
+                    })
+                    continue
+
+                try:
                     gen_kwargs = {
-                        "max_new_tokens": data.get("max_new_tokens", 200),
-                        "temperature": data.get("temperature", 0.7),
-                        "top_p": data.get("top_p", 0.9),
+                        "max_new_tokens": params.max_new_tokens,
+                        "temperature": params.temperature,
+                        "top_p": params.top_p,
                     }
                     use_stream = data.get("stream", True)
                     raw_message = user_message
@@ -215,18 +232,20 @@ async def websocket_endpoint(websocket: WebSocket):
                         user_message = _with_vision_context(user_message)
 
                     memory = None
-                    if _memory_enabled(llm_service, data.get("use_memory", True)):
+                    memory_service = await _memory_service_for(
+                        llm_service, data.get("use_memory", True)
+                    )
+                    if memory_service is not None:
                         if conversation is None:
-                            conversation = get_memory_service().open_conversation()
+                            conversation = await asyncio.to_thread(
+                                memory_service.open_conversation
+                            )
                         memory = conversation
                     insight = None
                     messages = None
                     if memory is not None:
-                        insight = await asyncio.to_thread(
-                            memory.analyze, raw_message, llm_service, user_message
-                        )
-                        messages = await asyncio.to_thread(
-                            memory.build_messages, raw_message, insight, user_message
+                        insight, messages = await asyncio.to_thread(
+                            memory.prepare, raw_message, llm_service, user_message
                         )
 
                     if use_stream:
@@ -246,7 +265,9 @@ async def websocket_endpoint(websocket: WebSocket):
                             "message": response,
                         })
                     else:
-                        response = llm_service.chat(user_message, **gen_kwargs)
+                        response = await asyncio.to_thread(
+                            llm_service.chat, user_message, **gen_kwargs
+                        )
                         await websocket.send_json({
                             "type": "response",
                             "message": response,
