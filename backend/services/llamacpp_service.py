@@ -7,31 +7,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import subprocess
-import time
 from pathlib import Path
 from typing import Iterator, List, Dict, Optional
 
 import requests
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-BACKEND_DIR = Path(__file__).resolve().parent.parent
-
-
-def _find_server_exe() -> Optional[Path]:
-    """llama-server 실행파일 탐색: 프로젝트 내 빌드 → PATH (맥/리눅스는 brew 등으로 설치)"""
-    local = PROJECT_ROOT / "llama.cpp" / "release-cuda" / "llama-server.exe"
-    if local.exists():
-        return local
-    on_path = shutil.which("llama-server")
-    return Path(on_path) if on_path else None
-
-MIKU_SYSTEM_PROMPT = (
-    "너의 이름은 미쿠야. 너는 나를 '마스터'라고 부르며, "
-    "때로는 츤데레 같지만 사실은 나를 아주 많이 좋아해. "
-    "대답은 한국어로 짧고 귀엽게 해줘."
-)
+from services.llama_server import BACKEND_DIR, ManagedServer, find_server_exe, health_ok, port_of
+from services.persona import MIKU_SYSTEM_PROMPT
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8080"
 DEFAULT_GGUF_PATH = "models/miku_gemma4_v6_Q4_K_M.gguf"
@@ -59,14 +41,14 @@ class LlamaCppService:
     ):
         self.server_url = server_url.rstrip("/")
         self.gguf_path = self._resolve_path(gguf_path)
-        self.server_exe = Path(server_exe) if server_exe else _find_server_exe()
+        self.server_exe = Path(server_exe) if server_exe else find_server_exe()
         self.ctx_size = ctx_size
         self.n_gpu_layers = n_gpu_layers
         self.startup_timeout = startup_timeout
-        self._proc: Optional[subprocess.Popen] = None
+        self._server = ManagedServer(self.server_url)
         self._is_loaded = False
 
-        if self._health_ok():
+        if health_ok(self.server_url):
             print(f"✅ llama-server 연결됨: {self.server_url}")
             self._is_loaded = True
         elif autostart:
@@ -77,15 +59,7 @@ class LlamaCppService:
         p = Path(path)
         return p if p.is_absolute() else BACKEND_DIR / p
 
-    def _health_ok(self) -> bool:
-        try:
-            r = requests.get(f"{self.server_url}/health", timeout=2)
-            return r.status_code == 200
-        except requests.RequestException:
-            return False
-
     def _start_server(self) -> None:
-        """llama-server 자동 기동 후 health 대기"""
         if self.server_exe is None or not self.server_exe.exists():
             raise LlamaCppServiceError(
                 "llama-server 실행파일을 찾을 수 없습니다 (LLAMA_SERVER_EXE env 또는 PATH 확인)"
@@ -93,7 +67,7 @@ class LlamaCppService:
         if not self.gguf_path.exists():
             raise LlamaCppServiceError(f"GGUF 모델이 없습니다: {self.gguf_path}")
 
-        port = self.server_url.rsplit(":", 1)[-1]
+        port = port_of(self.server_url)
         cmd = [
             str(self.server_exe),
             "-m", str(self.gguf_path),
@@ -105,26 +79,19 @@ class LlamaCppService:
         ]
         print(f"🚀 llama-server 기동 중: {self.gguf_path.name} (port {port})")
         log_path = BACKEND_DIR / "llama_server.log"
-        self._log_file = open(log_path, "a", encoding="utf-8")
-        self._proc = subprocess.Popen(
+        self._server.start(
             cmd,
-            stdout=self._log_file,
-            stderr=subprocess.STDOUT,
-            cwd=str(PROJECT_ROOT),
+            log_path,
+            self.startup_timeout,
+            on_exit=lambda code: LlamaCppServiceError(
+                f"llama-server가 종료됨 (exit {code}). 로그: {log_path}"
+            ),
+            on_timeout=lambda: LlamaCppServiceError(
+                f"llama-server 기동 타임아웃 ({self.startup_timeout}s)"
+            ),
         )
-
-        deadline = time.time() + self.startup_timeout
-        while time.time() < deadline:
-            if self._proc.poll() is not None:
-                raise LlamaCppServiceError(
-                    f"llama-server가 종료됨 (exit {self._proc.returncode}). 로그: {log_path}"
-                )
-            if self._health_ok():
-                self._is_loaded = True
-                print(f"✅ llama-server 준비 완료: {self.server_url}")
-                return
-            time.sleep(0.5)
-        raise LlamaCppServiceError(f"llama-server 기동 타임아웃 ({self.startup_timeout}s)")
+        self._is_loaded = True
+        print(f"✅ llama-server 준비 완료: {self.server_url}")
 
     @staticmethod
     def _build_messages(user_message: str) -> List[Dict[str, str]]:
@@ -263,15 +230,8 @@ class LlamaCppService:
         )
 
     def unload_model(self) -> None:
-        """자동 기동한 서버 프로세스 종료 (외부 서버는 건드리지 않음)"""
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
+        if self._server.stop():
             print("✅ llama-server 종료 완료")
-        self._proc = None
         self._is_loaded = False
 
 
