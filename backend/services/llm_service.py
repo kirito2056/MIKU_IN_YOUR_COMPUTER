@@ -17,7 +17,7 @@ class LLMService:
     def __init__(
         self,
         model_path: str = "models/Gemma4_12B",
-        lora_path: Optional[str] = "models/outputs/miku_gemma4_v4",
+        lora_path: Optional[str] = "models/outputs/miku_gemma4_v6",
         use_4bit: bool = True,
         device: str = "auto"
     ):
@@ -266,7 +266,7 @@ _llm_service: Optional[LLMService] = None
 
 def get_llm_service(
     model_path: str = "models/Gemma4_12B",
-    lora_path: Optional[str] = "models/outputs/miku_gemma4_v4",
+    lora_path: Optional[str] = "models/outputs/miku_gemma4_v6",
     use_4bit: bool = True
 ) -> LLMService:
     """
