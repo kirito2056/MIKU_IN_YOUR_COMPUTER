@@ -1,7 +1,23 @@
-import { app, BrowserWindow, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 
-const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+const isDev =
+  process.env.NODE_ENV === 'development' ||
+  (!app.isPackaged && process.env.MIKU_LOAD_DIST !== '1');
+const DEV_SERVER_URL = 'http://localhost:5173';
+const INDEX_HTML = path.join(__dirname, '..', 'index.html');
+const CLICK_THROUGH_CHANNEL = 'miku:set-click-through';
+
+function isAppUrl(target: string): boolean {
+  try {
+    const url = new URL(target);
+    if (isDev) return url.origin === new URL(DEV_SERVER_URL).origin;
+    return url.protocol === 'file:' && url.pathname === pathToFileURL(INDEX_HTML).pathname;
+  } catch {
+    return false;
+  }
+}
 
 function createWindow() {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
@@ -11,35 +27,42 @@ function createWindow() {
     height: height,
     x: 0,
     y: 0,
-    transparent: true, // 투명 윈도우 설정
-    frame: false,      // 창 테두리 없애기
-    alwaysOnTop: true, // 항상 최상단
-    skipTaskbar: true, // 작업 표시줄에서 숨기기
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
     hasShadow: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
     },
   });
 
-  // 클릭 통과 설정 (배경을 클릭하면 뒤에 있는 창이 클릭됨)
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
 
-  // 렌더러 console.log → 터미널로 전달
-  mainWindow.webContents.on('console-message', (_event, _level, message, _line, _sourceId) => {
-    console.log('[Renderer]', message);
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!isAppUrl(url)) event.preventDefault();
+  });
+
+  mainWindow.webContents.on('console-message', (details) => {
+    console.log('[Renderer]', details.message);
   });
 
   if (isDev) {
-    // 개발 환경에서는 로컬 서버(Vite) URL 로드
-    mainWindow.loadURL('http://localhost:5173');
-    // mainWindow.webContents.openDevTools();
+    mainWindow.loadURL(DEV_SERVER_URL);
   } else {
-    // 프로덕션 빌드에서는 파일 로드
-    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+    mainWindow.loadFile(INDEX_HTML);
   }
 }
+
+ipcMain.on(CLICK_THROUGH_CHANNEL, (event, ignore: unknown) => {
+  if (typeof ignore !== 'boolean') return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  win?.setIgnoreMouseEvents(ignore, { forward: true });
+});
 
 app.whenReady().then(() => {
   createWindow();

@@ -1,2 +1,7 @@
-// Electron preload script (현재 비어있음, 필요시 IPC 등 추가)
-export {};
+import { contextBridge, ipcRenderer } from 'electron';
+
+contextBridge.exposeInMainWorld('miku', {
+  setClickThrough: (ignore: boolean) => {
+    ipcRenderer.send('miku:set-click-through', ignore === true);
+  },
+});
