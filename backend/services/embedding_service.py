@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import List, Optional
 
@@ -40,6 +41,11 @@ class EmbeddingService:
                 self._start_server()
             else:
                 raise EmbeddingServiceError(f"임베딩 서버 미기동: {self.server_url}")
+        try:
+            self._embed_raw(["dimension probe"])
+        except EmbeddingServiceError:
+            self._server.stop()
+            raise
 
     def _start_server(self) -> None:
         exe = find_server_exe()
@@ -82,7 +88,15 @@ class EmbeddingService:
             data = r.json()["data"]
         except requests.RequestException as e:
             raise EmbeddingServiceError(f"임베딩 요청 실패: {e}") from e
-        return [d["embedding"] for d in sorted(data, key=lambda d: d.get("index", 0))]
+        vectors = [d["embedding"] for d in sorted(data, key=lambda d: d.get("index", 0))]
+        if len(vectors) != len(texts):
+            raise EmbeddingServiceError(f"임베딩 개수 불일치: 요청 {len(texts)}개, 응답 {len(vectors)}개")
+        for v in vectors:
+            if len(v) != EMBEDDING_DIM:
+                raise EmbeddingServiceError(
+                    f"임베딩 차원 불일치: {len(v)} (DB는 vector({EMBEDDING_DIM})). EMBED_GGUF_PATH 모델 확인"
+                )
+        return vectors
 
     def embed_query(self, text: str) -> List[float]:
         return self._embed_raw([QUERY_PREFIX + text])[0]
@@ -98,13 +112,23 @@ class EmbeddingService:
 
 
 _embedding_service: Optional[EmbeddingService] = None
+_embedding_lock = threading.Lock()
 
 
 def get_embedding_service() -> EmbeddingService:
     global _embedding_service
-    if _embedding_service is None:
-        _embedding_service = EmbeddingService(
-            server_url=os.getenv("EMBED_SERVER_URL", DEFAULT_EMBED_URL),
-            gguf_path=os.getenv("EMBED_GGUF_PATH", DEFAULT_EMBED_GGUF),
-        )
-    return _embedding_service
+    with _embedding_lock:
+        if _embedding_service is None:
+            _embedding_service = EmbeddingService(
+                server_url=os.getenv("EMBED_SERVER_URL", DEFAULT_EMBED_URL),
+                gguf_path=os.getenv("EMBED_GGUF_PATH", DEFAULT_EMBED_GGUF),
+            )
+        return _embedding_service
+
+
+def unload_embedding_service() -> None:
+    global _embedding_service
+    with _embedding_lock:
+        service, _embedding_service = _embedding_service, None
+    if service is not None:
+        service.unload()
