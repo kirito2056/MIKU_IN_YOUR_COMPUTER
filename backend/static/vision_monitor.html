@@ -275,12 +275,12 @@ function updatePreview(running) {
   const img = $("previewImg");
   if (running && !previewOn) {
     previewOn = true;
-    img.src = "/api/vision/preview?t=" + Date.now(); // MJPEG 스트림 연결
+    img.src = "/api/vision/preview?t=" + Date.now();
     img.style.display = "";
     $("previewPlaceholder").style.display = "none";
   } else if (!running && previewOn) {
     previewOn = false;
-    img.removeAttribute("src"); // 스트림 연결 종료
+    img.removeAttribute("src");
     img.style.display = "none";
     $("previewPlaceholder").style.display = "";
   }
@@ -308,7 +308,6 @@ function render(data) {
 
   if (!e) return;
 
-  // 얼굴 · 표정
   const expr = e.faces.expressions[0];
   if (e.faces.detected) {
     const [emo, label] = expr ? (EXPR[expr.type] || EXPR.neutral) : EXPR.neutral;
@@ -324,7 +323,6 @@ function render(data) {
     $("faceSub").textContent = "카메라 앞에 아무도 없어";
   }
 
-  // 제스처 (순간 발화 — 로그에 기록)
   const [gEmo, gLabel] = GESTURE[e.gesture.type] || GESTURE.none;
   $("gestureEmoji").textContent = gEmo;
   $("gestureMain").textContent = gLabel;
@@ -336,7 +334,6 @@ function render(data) {
     logEvent(`${gEmo} 제스처: ${gLabel} (확신도 ${Math.round(e.gesture.confidence * 100)}%)`);
   }
 
-  // 자세
   const [pEmo, pLabel, pCls] = POSTURE[e.posture.type] || POSTURE.normal;
   $("postureEmoji").textContent = pEmo;
   $("postureMain").textContent = pLabel;
@@ -344,7 +341,6 @@ function render(data) {
   $("postureSub").innerHTML =
     `고개 각도 <b>${e.posture.head_angle ?? "–"}°</b> · 어깨 기울기 <b>${e.posture.shoulder_alignment ?? "–"}°</b>`;
 
-  // 환경
   const [lEmo, lLabel] = LIGHT[e.environment.light] || LIGHT.normal;
   $("lightEmoji").textContent = lEmo;
   $("lightMain").textContent = lLabel;
@@ -352,13 +348,11 @@ function render(data) {
   $("envSub").innerHTML =
     `밝기 <b>${Math.round(e.environment.light_level * 100)}%</b> · 움직임 <b>${e.environment.motion ? "있음" : "없음"}</b>`;
 
-  // 이벤트
   if (e.events.face_appeared) logEvent("👀 자리로 돌아옴");
   if (e.events.face_disappeared) logEvent("🚪 자리를 비움");
   if (e.events.multiple_faces) logEvent("⚠️ 여러 얼굴 감지");
   if (e.events.ghost) logEvent("👻 유령 감지?! (캄캄한데 얼굴이 잡힘)");
 
-  // 푸터
   let fps = "–";
   if (prevFrame.id !== null && e.frame_id > prevFrame.id) {
     fps = ((e.frame_id - prevFrame.id) / ((Date.now() - prevFrame.at) / 1000)).toFixed(1);
@@ -406,7 +400,6 @@ $("btnPickCam").addEventListener("click", async () => {
         if (res.ok) {
           picker.classList.remove("open");
           logEvent(`📷 카메라 전환: index ${cam.index} (${cam.width}x${cam.height})`);
-          // 이전 MJPEG 연결은 끊겼을 수 있으니 강제 재연결
           updatePreview(false);
           setTimeout(() => updatePreview(true), 500);
         } else {

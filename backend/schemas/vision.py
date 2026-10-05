@@ -1,9 +1,3 @@
-"""Vision 스키마 (docs/ai/vision_schema.md 기준).
-
-Eye1(Webcam) 정량화 결과를 담는 Pydantic 모델. LLM에는 이 JSON이 아니라
-summary/context_text 한 줄만 전달한다.
-"""
-
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -12,13 +6,13 @@ from pydantic import BaseModel, Field
 class FaceExpression(BaseModel):
     type: Literal["neutral", "happy", "sad", "angry", "surprised", "tired"]
     confidence: float = Field(ge=0.0, le=1.0)
-    bbox: List[float] = Field(min_length=4, max_length=4)  # [x, y, w, h] 정규화 좌표
+    bbox: List[float] = Field(min_length=4, max_length=4)
 
 
 class FacesInfo(BaseModel):
     count: int = Field(ge=0, le=10)
     detected: bool
-    recognized_user: Optional[bool] = None  # None: 얼굴 인식(등록) 미구현
+    recognized_user: Optional[bool] = None
     confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
     expressions: List[FaceExpression] = []
 
@@ -35,8 +29,8 @@ class PostureInfo(BaseModel):
     type: Literal[
         "normal", "forward_head", "slouching", "leaning_left", "leaning_right"
     ]
-    head_angle: Optional[float] = None  # 고개 pitch(도). 정면=0, 아래 볼수록 음수
-    shoulder_alignment: Optional[float] = None  # 어깨선 기울기(도)
+    head_angle: Optional[float] = None
+    shoulder_alignment: Optional[float] = None
     confidence: float = Field(ge=0.0, le=1.0)
 
 
@@ -66,11 +60,7 @@ class Eye1Schema(BaseModel):
     summary: str
 
 
-# ------------------------------------------------------------- API 응답 모델
-
-
 class CameraProbe(BaseModel):
-    """probe_cameras() 결과 한 건 (카메라 후보)."""
     index: int
     width: int
     height: int
@@ -79,7 +69,6 @@ class CameraProbe(BaseModel):
 
 
 class VisionRunStatus(BaseModel):
-    """start/stop 응답: 캡처 스레드 실행 여부."""
     running: bool
     camera_index: Optional[int] = None
 
@@ -93,12 +82,11 @@ class VisionCamerasResponse(BaseModel):
 class VisionStateResponse(BaseModel):
     running: bool
     error: Optional[str] = None
-    context_text: Optional[str] = None  # LLM 프롬프트에 들어갈 '[시각] ...' 한 줄
+    context_text: Optional[str] = None
     eye1: Optional[Eye1Schema] = None
 
 
 def generate_eye1_summary(eye1: "Eye1Schema") -> str:
-    """Eye1 정량화 결과 → 한국어 한 줄 요약 (LLM 프롬프트용)."""
     parts = []
 
     if eye1.faces.detected:
