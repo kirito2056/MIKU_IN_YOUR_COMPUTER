@@ -1,0 +1,8 @@
+models/
+outputs/
+.env
+*.log
+__pycache__/
+*.pyc
+finetuning/datasets/
+evals/results/

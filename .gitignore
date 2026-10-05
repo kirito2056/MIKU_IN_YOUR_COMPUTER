@@ -4,7 +4,6 @@
 .vscode/
 .idea/
 *.log
-*.ps1
 
 # Python
 __pycache__/
@@ -24,16 +23,14 @@ coverage/
 .npm/
 *.local
 
-# Docker
-.dockerignore
-
-# Miku Data
-assets/models/*.vrm
-
 # AI Models (too large for git)
 backend/models/
 *.tar.gz
 *.safetensors
+*.gguf
+*.bin
+*.pt
+*.onnx
 
 # Voice / TTS training data (audio files)
 voice/**/*.wav
