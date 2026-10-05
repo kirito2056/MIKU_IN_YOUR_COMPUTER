@@ -1,23 +1,3 @@
-"""
-미쿠 데이터 반복 표현 상한(repetition cap) 도구.
-
-표면 변형 때문에 같은 assistant 응답이 수십 번 반복되면, 모델이 특정 문구만
-앵무새처럼 반복하는 mode collapse 위험이 커진다. 이 도구는:
-
-1) 동일 assistant 응답 중복을 --cap 이하로 제한한다.
-   자를 때는 서로 다른 user 발화를 우선 보존해 입력 다양성을 지킨다.
-2) (선택) 특정 모티프 표현이 카테고리 내 응답에서 너무 자주 나오면 상한을 건다.
-   '마스터' 같은 호칭은 페르소나 핵심이라 기본 화이트리스트로 제외한다.
-
-기본은 chat.json 만 대상으로 한다(합성 표면 변형이 여기 몰려 있음).
-멀티턴/패러프레이즈는 보통 응답이 고유해서 필요 시에만 포함한다.
-
-사용:
-  # 분포만 확인(쓰기 없음)
-  python finetuning/cap_repetition.py --dry-run
-  # 동일 응답 최대 8회로 제한
-  python finetuning/cap_repetition.py --cap 8
-"""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +8,6 @@ from typing import Dict, List, Tuple
 
 DATASETS_DIR = Path(__file__).resolve().parent / "datasets" / "miku_chat"
 
-# 페르소나 핵심이라 모티프 상한에서 제외
 MOTIF_WHITELIST = {"마스터"}
 
 
@@ -41,7 +20,6 @@ def _user(record: dict) -> str:
 
 
 def cap_responses(records: List[dict], cap: int) -> Tuple[List[dict], int]:
-    """동일 응답을 cap 이하로 제한. 서로 다른 user 를 우선 보존."""
     by_resp: Dict[str, List[dict]] = defaultdict(list)
     order: List[str] = []
     for r in records:
@@ -57,7 +35,6 @@ def cap_responses(records: List[dict], cap: int) -> Tuple[List[dict], int]:
         if len(group) <= cap:
             kept.extend(group)
             continue
-        # 서로 다른 user 우선
         seen_users = set()
         primary, secondary = [], []
         for r in group:
@@ -74,7 +51,6 @@ def cap_responses(records: List[dict], cap: int) -> Tuple[List[dict], int]:
 
 
 def cap_motifs(records: List[dict], motif_caps: Dict[str, int]) -> Tuple[List[dict], int]:
-    """모티프 표현이 응답에 등장하는 레코드 수를 상한으로 제한."""
     if not motif_caps:
         return records, 0
     counts: Counter = Counter()

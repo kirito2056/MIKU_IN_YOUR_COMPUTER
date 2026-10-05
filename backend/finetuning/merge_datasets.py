@@ -1,23 +1,9 @@
-"""
-커스텀 대화 데이터를 데이터셋에 병합합니다.
-
-1) 한 파일에 합쳐 저장 (보내기·단일 파일 학습용)
-   python finetuning/merge_datasets.py \\
-     --base datasets/miku_chat --custom datasets/custom_miku_example.json \\
-     --out datasets/miku_merged_chat.json
-
-2) 특정 샤드 JSON에 이어 붙이기 (폴더 구조 유지)
-   python finetuning/merge_datasets.py \\
-     --into datasets/miku_chat/playful_daily/chat.json \\
-     --custom datasets/custom_miku_example.json
-"""
 import json
 import argparse
 from pathlib import Path
 
 
 def load_chat_json(path: Path) -> list:
-    """단일 JSON: messages 항목만."""
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, list):
@@ -122,7 +108,7 @@ def main():
     with open(out, "w", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, indent=2)
     print(f"[OK] 병합 완료: {out} (총 {len(merged)}개)")
-    print("  단일 파일로 학습: python finetuning/train_lora.py --dataset_path datasets/miku_merged_chat.json")
+    print("  단일 파일로 학습: python finetuning/train_lora_gemma4.py --dataset_path datasets/miku_merged_chat.json")
     return 0
 
 

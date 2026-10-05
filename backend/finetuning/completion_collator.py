@@ -1,7 +1,3 @@
-"""
-TRL 0.28+ 에서 제거된 DataCollatorForCompletionOnlyLM 호환 구현.
-assistant 응답 구간에만 loss가 걸리도록 labels 앞부분을 -100으로 마스킹.
-"""
 from __future__ import annotations
 
 import warnings
