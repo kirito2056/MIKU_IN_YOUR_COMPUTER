@@ -7,9 +7,9 @@ Phase 2 메모리 계층(L1/L2/L3)의 **L2 중기 기억** 저장소입니다.
 
 | 계층 | 저장 | 테이블 | 비고 |
 |------|------|--------|------|
-| **L1** | RAM (+ spill) | `short_term_turns` | 최근 ~1h, TTL. RAM은 백엔드 세션 |
+| **L1** | RAM | - | 대화(Conversation) 객체 안의 최근 턴 |
 | **L2** | SSD / PostgreSQL | `conversation_turns`, `conversation_summaries`, `knowledge_facts` | pgvector RAG |
-| **L3** | HDD Vault | `conversation_turns.vault_path`, `media_assets.file_path` | `vault_status=archived` |
+| **L3** | HDD Vault | `conversation_turns.vault_path` | `vault_status=archived` |
 
 ---
 
@@ -34,20 +34,20 @@ docker compose ps
 ```
 
 - 이미지: `pgvector/pgvector:pg17`
-- 포트: `localhost:5432`
-- 계정: `miku` / `miku`, DB: `miku`
-- **최초 기동 시** `backend/db/schema/*.sql`이 자동 실행됩니다 (`docker-entrypoint-initdb.d`)
+- 포트: `localhost:5433` (루트 `.env`의 `POSTGRES_HOST_PORT`)
+- 계정: `miku` / `miku` (비밀번호는 루트 `.env`의 `POSTGRES_PASSWORD`로 변경 가능), DB: `miku`
+- 스키마는 컨테이너가 아니라 `python db/apply_schema.py`로만 적용한다
 
-### 2. 스키마 적용 / 재적용 (호스트 Python)
+### 2. 스키마 적용 (호스트 Python)
 
-스키마를 수정했거나 볼륨을 지운 뒤 다시 맞출 때:
+최초 기동, 볼륨 초기화, 새 마이그레이션 추가 후 모두 같은 명령:
 
 ```powershell
 cd backend
 pip install psycopg2-binary
 
-# backend\.env (호스트 → localhost)
-# DATABASE_URL=postgresql://miku:miku@localhost:5432/miku
+# backend\.env (backend\.env.example 참고)
+# DATABASE_URL=postgresql://miku:miku@localhost:5433/miku
 
 python db/apply_schema.py --dry-run
 python db/apply_schema.py
@@ -65,14 +65,6 @@ python scripts/dev_db.py --reset   # DB volume 초기화
 ```powershell
 docker compose exec postgres psql -U miku -d miku -c "\dt"
 ```
-
-### 4. 백엔드 + DB 함께 (Docker)
-
-```powershell
-docker compose up -d
-```
-
-컨테이너 내부 백엔드는 `DATABASE_URL=postgresql://miku:miku@postgres:5432/miku` 로 DB에 연결합니다.
 
 ### Windows 경로 (기획 · Vault 파일)
 
@@ -104,21 +96,31 @@ Docker Desktop을 쓰지 않을 때만 [PostgreSQL 17 Windows 설치](https://ww
 | 파일 | 내용 |
 |------|------|
 | `001_extensions.sql` | vector, pgcrypto, schema_migrations |
-| `002_types.sql` | speaker_role, memory_tier, embedding_vec(768) |
-| `003_identity.sql` | users, growth_stats, wallet_items |
+| `002_types.sql` | speaker_role, memory_tier, vault_status |
+| `003_identity.sql` | users |
 | `004_sessions.sql` | chat_sessions |
-| `005_short_term.sql` | short_term_turns (L1 spill) |
+| `005_short_term.sql` | (비어 있음, 기존 DB 이력 유지용) |
 | `006_conversations.sql` | conversation_turns, conversation_summaries |
 | `007_knowledge.sql` | knowledge_facts |
-| `008_diary_media.sql` | diary_entries, media_assets |
-| `009_system.sql` | system_logs, usage_patterns |
-| `010_indexes.sql` | embedding 컬럼 `vector(768)` 변환 + HNSW (cosine) |
-| `011_seed_dev.sql` | dev Master 사용자 |
+| `008_diary_media.sql` | (비어 있음, 기존 DB 이력 유지용) |
+| `009_system.sql` | (비어 있음, 기존 DB 이력 유지용) |
+| `010_indexes.sql` | conversation_summaries HNSW |
+| `011_seed_dev.sql` | 기본 사용자 (device_id `local`) |
+| `012_recall_indexes.sql` | 회상용 partial HNSW (user 턴, 활성 사실) + session_id / source_turn_id 인덱스 |
+| `013_fact_unique.sql` | 활성 사실 (user, subject, predicate, object) 유일 인덱스 |
+| `014_drop_unused.sql` | 미사용 테이블·`embedding_vec` domain 제거, `dev-local` 시드 사용자 정리 |
+
+## 마이그레이션 규칙
+
+- `apply_schema.py`는 적용한 파일의 체크섬을 `schema_migrations.checksum`에 기록한다
+- 이미 적용된 파일의 내용이 바뀌면 실패한다. 기존 DB에 반영할 변경은 새 번호 파일로 추가한다
+- 의도한 변경(새 DB 전용 정리 등)이면 `--accept-changed`로 체크섬만 갱신한다
 
 ## 벡터 검색
 
 - 거리: **cosine** (`vector_cosine_ops`)
-- 임베딩 차원: **768**. 테이블 생성 시 `embedding_vec` domain을 쓰지만, pgvector 인덱스는 domain 컬럼의 차원을 읽지 못해서(`column does not have dimensions`) `010`에서 `vector(768)`로 바꾼 뒤 인덱스를 만든다
+- 임베딩 차원: **768**. 컬럼은 `vector(768)`로 직접 선언한다 (domain을 쓰면 pgvector 인덱스가 차원을 읽지 못함)
+- 회상 쿼리는 `hnsw.iterative_scan = relaxed_order`, `hnsw.ef_search = 100`으로 실행해 필터 후 결과가 모자라지 않게 한다
 
 ## RAG 검색 예시
 
@@ -132,9 +134,3 @@ WHERE user_id = :uid
 ORDER BY embedding <=> :query_vec
 LIMIT 5;
 ```
-
-## 다음 단계 (미구현)
-
-- [ ] `services/memory_service.py` — L1 RAM + DB 연동
-- [ ] 임베딩 파이프라인 (Gemma 4 embedding)
-- [ ] L1→L2 Context Sliding / 수면 모드 L2→L3 이관

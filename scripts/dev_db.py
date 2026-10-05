@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""
-Docker postgres 기동 + 스키마 적용 (Windows/macOS/Linux)
-
-  python scripts/dev_db.py
-  python scripts/dev_db.py --reset
-"""
 from __future__ import annotations
 
 import argparse
@@ -47,15 +41,19 @@ def main() -> int:
         print("docker 명령을 찾을 수 없습니다. Docker Desktop을 설치·실행하세요.")
         return 1
 
-    if args.reset:
-        print("DB volume 삭제 후 재생성...")
-        run(["docker", "compose", "down", "-v"])
+    try:
+        if args.reset:
+            print("DB volume 삭제 후 재생성...")
+            run(["docker", "compose", "down", "-v"])
 
-    print("postgres 기동...")
-    run(["docker", "compose", "up", "-d", "postgres"])
+        print("postgres 기동...")
+        run(["docker", "compose", "up", "-d", "postgres"])
 
-    print("healthcheck 대기...")
-    wait_postgres_healthy()
+        print("healthcheck 대기...")
+        wait_postgres_healthy()
+    except (subprocess.CalledProcessError, RuntimeError) as exc:
+        print(f"❌ {exc}")
+        return 1
 
     env_file = BACKEND / ".env"
     env_example = BACKEND / ".env.example"
@@ -64,11 +62,11 @@ def main() -> int:
         print(f"생성됨: {env_file}")
 
     print("스키마 적용...")
-    apply = run([sys.executable, "db/apply_schema.py"], cwd=BACKEND)
+    apply = run([sys.executable, "db/apply_schema.py"], cwd=BACKEND, check=False)
     if apply.returncode != 0:
         return apply.returncode
 
-    print("완료. 확인: docker compose exec postgres psql -U miku -d miku -c '\\dt'")
+    print("완료. 확인: docker compose exec postgres psql -U miku -d miku -c '\dt'")
     return 0
 
 

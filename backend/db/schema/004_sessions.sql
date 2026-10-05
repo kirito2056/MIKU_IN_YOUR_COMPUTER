@@ -1,5 +1,3 @@
--- 대화 세션 (WebSocket / REST 단위)
-
 CREATE TABLE IF NOT EXISTS chat_sessions (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
