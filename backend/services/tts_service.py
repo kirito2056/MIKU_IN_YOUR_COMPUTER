@@ -1,7 +1,3 @@
-"""
-GPT-SoVITS TTS 서비스
-외부 api.py 서버(http://127.0.0.1:9880)를 호출해 음성을 합성합니다.
-"""
 from __future__ import annotations
 
 import os
@@ -17,11 +13,15 @@ SLICED_LIST = VOICE_ROOT / "asr" / "sliced.list"
 
 
 class TTSServiceError(Exception):
-    """TTS API 호출 실패"""
+    pass
+
+
+def resolve_project_path(path: str) -> Path:
+    p = Path(path)
+    return p if p.is_absolute() else PROJECT_ROOT / p
 
 
 def get_default_ref() -> Tuple[Optional[str], Optional[str]]:
-    """sliced.list에서 첫 번째 참조 음원 경로·텍스트."""
     if not SLICED_LIST.exists():
         return None, None
     with open(SLICED_LIST, "r", encoding="utf-8") as f:
@@ -30,16 +30,14 @@ def get_default_ref() -> Tuple[Optional[str], Optional[str]]:
             if not line or "|" not in line:
                 continue
             parts = line.split("|", 3)
-            path = parts[0].strip()
+            path = resolve_project_path(parts[0].strip())
             text = parts[3].strip() if len(parts) > 3 else ""
-            if Path(path).exists():
-                return path, text
+            if path.exists():
+                return str(path), text
     return None, None
 
 
 class TTSService:
-    """GPT-SoVITS API 클라이언트."""
-
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:9880",
@@ -70,7 +68,7 @@ class TTSService:
         )
 
     def resolve_ref(self) -> Tuple[str, str]:
-        ref_path = self.ref_wav_path or ""
+        ref_path = str(resolve_project_path(self.ref_wav_path)) if self.ref_wav_path else ""
         prompt_text = self.prompt_text or ""
         if not ref_path or not prompt_text:
             default_path, default_text = get_default_ref()
@@ -101,13 +99,11 @@ class TTSService:
         return f"{self.base_url}/?{urllib.parse.urlencode(params)}"
 
     def check_api_reachable(self) -> bool:
-        """GPT-SoVITS API 서버 연결 가능 여부 (파라미터 없이 접속)."""
         try:
             req = urllib.request.Request(self.base_url + "/")
             with urllib.request.urlopen(req, timeout=3) as resp:
                 return resp.status < 500
         except urllib.error.HTTPError as e:
-            # 파라미터 없는 요청은 4xx일 수 있으나 서버는 살아 있음
             return e.code < 500
         except Exception:
             return False
@@ -125,7 +121,6 @@ class TTSService:
         }
 
     def synthesize_stream(self, text: str) -> Iterator[bytes]:
-        """GPT-SoVITS 스트리밍 응답을 청크 단위로 yield."""
         text = text.strip()
         if not text:
             raise TTSServiceError("합성할 텍스트가 비어 있습니다.")
