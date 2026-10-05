@@ -1,27 +1,11 @@
 #!/usr/bin/env python3
-"""
-TTS 스트리밍 테스트 스크립트
-
-사용법:
-  1. GPT-SoVITS API 서버를 먼저 실행하세요 (아래 참고)
-  2. python test_tts_stream.py "합성할 텍스트"
-  3. python test_tts_stream.py  # 기본 문장으로 테스트
-
-API 서버 실행 (GPT-SoVITS-v3 디렉터리에서):
-  cd backend/models/GPT-SoVITS-v3
-  python api.py -s SoVITS_weights_v3/MIKU_e3_s117_l32.pth -g GPT_weights_v3/MIKU-e15.ckpt ^
-    -dr "voice/datasets/sliced/첫번째샘플.wav" -dt "참조텍스트" -dl ja -sm normal -mt ogg
-
-  스트리밍: -sm normal
-  비스트리밍(wav): -sm close (기본값)
-"""
 import argparse
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from services.tts_service import TTSService, TTSServiceError, get_tts_service
+from services.tts_service import TTSService, TTSServiceError
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -83,7 +67,16 @@ def test_tts(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="TTS 스트리밍 테스트")
+    parser = argparse.ArgumentParser(
+        description="TTS 스트리밍 테스트",
+        epilog=(
+            "GPT-SoVITS API 서버를 먼저 실행해야 한다 (backend/models/GPT-SoVITS-v3 에서): "
+            "python api.py -s SoVITS_weights_v3/MIKU_e3_s117_l32.pth -g GPT_weights_v3/MIKU-e15.ckpt "
+            "-dr <참조 wav 경로> -dt <참조 텍스트> -dl ja -sm normal -mt ogg  "
+            "(참조 음원은 voice/datasets/asr/sliced.list 의 한 줄을 쓰면 된다. "
+            "-sm normal = 스트리밍, -sm close = wav 전체)"
+        ),
+    )
     parser.add_argument(
         "text",
         nargs="?",

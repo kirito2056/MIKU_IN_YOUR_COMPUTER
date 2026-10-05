@@ -2,17 +2,7 @@
 
 미쿠의 성격에 맞게 Gemma 4 12B 모델을 파인튜닝하는 도구들입니다.
 
-## 빠른 시작
-
-### 1. 초기 데이터셋 생성
-
-```bash
-python finetuning/create_dataset.py
-```
-
-성격 매트릭스 기반 초기 대화 데이터셋을 생성합니다.
-
-## Gemma 4 12B QLoRA (권장)
+## Gemma 4 12B QLoRA
 
 ### 1. 모델 다운로드
 
@@ -26,74 +16,55 @@ python scripts/download_gemma4_12b.py
 ### 2. QLoRA 학습
 
 ```bash
-cd backend/finetuning
-python train_lora_gemma4.py \
-    --model_name models/Gemma4_12B \
-    --dataset_path datasets/miku_chat \
-    --num_epochs 2 \
-    --use_4bit
+cd backend
+python finetuning/train_lora_gemma4.py
 ```
 
-RTX 5080 16GB 기본값: `batch_size=1`, `grad_accum=8`, `max_seq_length=512`
+인자 없이 실행하면 v6 설정을 그대로 쓴다 (`models/outputs/miku_gemma4_v6/metadata.json`):
+`num_epochs=2`, `batch_size=1`, `grad_accum=8`, `learning_rate=2e-4`, `lora_r=32`, `lora_alpha=64`,
+`max_seq_length=320`, `system_prompt_ratio=0.5`, `seed=42`, 4-bit. 출력은 `models/outputs/miku_gemma4_v<N+1>`.
+
+- 모델 턴은 서빙(`enable_thinking=False`)과 같은 `<|turn>model\n<|channel>thought\n<channel|>` 접두로 렌더링하고,
+  loss는 그 뒤 응답과 `<turn|>`에만 걸린다.
+- `max_seq_length`를 넘는 샘플은 잘라 쓰지 않고 경고와 함께 제외한다.
 
 ### 3. 테스트
 
 ```bash
-python test_model.py --gemma4 --base_model models/Gemma4_12B --lora_path models/outputs/miku_gemma4_v1 --mode test
-```
-
-## Gemma 3 LoRA (레거시)
-
-```bash
-# 로컬 모델 사용 (backend/models/Gemma4_12B 폴더)
-python finetuning/train_lora.py \
-    --model_name models/Gemma4_12B \
-    --dataset_path datasets/miku_chat \
-    --output_dir outputs/miku_lora \
-    --num_epochs 3 \
-    --use_4bit
-
-# 또는 HuggingFace 모델 사용
-python finetuning/train_lora.py \
-    --model_name google/gemma-4-12B-it \
-    --dataset_path datasets/miku_chat \
-    --output_dir outputs/miku_lora \
-    --num_epochs 3 \
-    --use_4bit
-```
-
-### 3. 모델 테스트
-
-```bash
-# 성격 테스트 (로컬 모델 사용, 기본값: models/Gemma4_12B)
 python finetuning/test_model.py --mode test
-
-# 대화형 채팅
 python finetuning/test_model.py --mode chat
-
-# 다른 모델 경로 지정
-python finetuning/test_model.py \
-    --base_model models/Gemma4_12B \
-    --lora_path outputs/miku_lora \
-    --mode chat
+python finetuning/test_model.py --lora_path models/outputs/miku_gemma4_v6 --mode chat
+python finetuning/test_model.py --no_lora --mode test
 ```
+
+`--lora_path` 기본값은 `models/outputs/miku_gemma4_v6` (backend 기준). 경로가 없으면 바로 에러로 끝난다.
+
+### 4. 병합 (GGUF 변환 전)
+
+```bash
+python scripts/merge_lora.py --lora models/outputs/miku_gemma4_v6
+```
+
+### 평가 누수 점검
+
+```bash
+python finetuning/check_eval_leakage.py
+```
+
+`evals/scenarios.py`의 평가 문장·기억 사실·에피소드가 학습 JSON에 들어 있으면 목록을 출력하고 1로 끝난다.
 
 ## 파일 구조
 
-- `create_dataset.py`: 성격 매트릭스 시드 → `miku_matrix_seed_chat.json` 덤프
-- `split_miku_dataset.py`: 단일 Chat JSON → `datasets/miku_chat/<상황>/chat.json` 분할·응답 변형
-- `generate_synthetic_data.py`: 의도 매칭 단일턴 합성 데이터 생성. `--clean`(미스매치만 제거), `--rebuild`(매칭 데이터로 재작성), `--target N`(카테고리당 목표 수)
-- `generate_multiturn_data.py`: 맥락이 이어지는 멀티턴 대화를 `datasets/miku_chat/<상황>/multiturn.json` 으로 생성
-- `generate_paraphrase_data.py`: 로컬 LLM으로 의도/페르소나 보존 패러프레이즈를 만들어 `datasets/miku_chat/<상황>/paraphrased.json` 으로 저장. 같은 의도 그룹 안에서만 조합해 미스매치 방지. 모델 없이 검증하려면 `--self-test`
-- `cap_repetition.py`: 동일 응답 과편중(mode collapse 위험)을 `--cap N` 으로 제한. 자를 때 서로 다른 user 발화를 우선 보존. `--dry-run` 으로 분포만 확인 가능
-- `naturalize_chat_data.py`: 딱딱한/반복 assistant 응답을 자연스러운 변형으로 분산. `--add-missing` 으로 보고싶어 등 누락 쌍 추가
-- `merge_datasets.py`: 커스텀 JSON 병합 (`--into` 로 샤드에 이어 붙이기 또는 `--out` 단일 파일)
-- `train_lora_gemma4.py`: Gemma 4 12B QLoRA 파인튜닝
-- `train_lora.py`: Gemma 3 LoRA 파인튜닝 (레거시)
+- `train_lora_gemma4.py`: Gemma 4 12B QLoRA 파인튜닝 (기본값 = v6 설정)
+- `completion_collator.py`: 응답 구간에만 loss를 거는 collator
+- `model_utils.py`: 모델 경로 해석, Gemma 4 판별, 데이터 로딩 등 공용 함수
 - `test_model.py`: 파인튜닝된 모델 테스트 스크립트
+- `generate_memory_recall_data.py`: 실서빙과 같은 기억 블록 시스템 프롬프트로 `memory_recall/recall_multiturn.json` 생성
+- `check_eval_leakage.py`: 학습 데이터와 회귀 평가 시나리오 겹침 점검
+- `cap_repetition.py`: 동일 응답 과편중(mode collapse 위험)을 `--cap N` 으로 제한. 자를 때 서로 다른 user 발화를 우선 보존. `--dry-run` 으로 분포만 확인 가능
+- `merge_datasets.py`: 커스텀 JSON 병합 (`--into` 로 샤드에 이어 붙이기 또는 `--out` 단일 파일)
 - `datasets/miku_chat/`: 상황·감정별 Chat JSON (기본 학습 경로, 구조는 `docs/ai/miku_chat_dataset.md`)
 - `datasets/custom_miku_example.json`: 커스텀 데이터 템플릿
-- `outputs/`: 학습된 LoRA 어댑터 저장 디렉토리
 
 ### 파인튜닝용 데이터 추가하기
 

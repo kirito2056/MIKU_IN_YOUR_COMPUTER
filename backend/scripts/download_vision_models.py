@@ -1,15 +1,10 @@
-"""MediaPipe Tasks 모델(.task) 다운로드 → backend/models/mediapipe/
-
-사용법: (backend/) python scripts/download_vision_models.py
-"""
-
 import sys
 from pathlib import Path
 
 import requests
 
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
-    sys.stdout.reconfigure(encoding="utf-8")  # Windows cp949 콘솔에서 이모지 출력
+    sys.stdout.reconfigure(encoding="utf-8")
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 MODEL_DIR = BACKEND_DIR / "models" / "mediapipe"
