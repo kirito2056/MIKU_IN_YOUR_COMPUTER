@@ -7,6 +7,8 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { useChatWebSocket } from '../hooks/useChatWebSocket'
+import { useAvatarStore } from '../stores/avatarStore'
+import { setClickThrough } from '../utils/clickThrough'
 
 export type ChatMessage = {
   id: string
@@ -30,8 +32,8 @@ function nextId() {
 }
 
 export function ChatPanel({ currentMotion }: ChatPanelProps) {
-  const { status, statusMessage, sendMessage, isSpeaking, ttsError } =
-    useChatWebSocket()
+  const { status, statusMessage, sendMessage, ttsError } = useChatWebSocket()
+  const isSpeaking = useAvatarStore((s) => s.isSpeaking)
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
@@ -42,6 +44,9 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
   const [input, setInput] = useState('')
   const [withTts, setWithTts] = useState(true)
   const [isSending, setIsSending] = useState(false)
+  const [pendingAssistantId, setPendingAssistantId] = useState<string | null>(
+    null,
+  )
   const historyRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -58,28 +63,32 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
     }
   }, [messages, isSending])
 
+  useEffect(() => () => setClickThrough(true), [])
+
   const handleSend = useCallback(async () => {
     const text = input.trim()
-    if (!text || isSending || status !== 'connected') return
+    if (!text || isSending || isSpeaking || status !== 'connected') return
+
+    const assistantId = nextId()
 
     setInput('')
     setIsSending(true)
+    setPendingAssistantId(assistantId)
     setMessages((prev) => [
       ...prev,
       { id: nextId(), role: 'user', content: text },
     ])
 
-    const assistantId = nextId()
-
     try {
-      const reply = await sendMessage(text, {
+      await sendMessage(text, {
         withTts,
         streamCallbacks: {
           onStart: () => {
-            setMessages((prev) => [
-              ...prev,
-              { id: assistantId, role: 'assistant', content: '' },
-            ])
+            setMessages((prev) =>
+              prev.some((msg) => msg.id === assistantId)
+                ? prev
+                : [...prev, { id: assistantId, role: 'assistant', content: '' }],
+            )
           },
           onChunk: (chunk) => {
             setMessages((prev) =>
@@ -92,32 +101,35 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
           },
           onEnd: (message) => {
             setMessages((prev) =>
-              prev.map((msg) =>
-                msg.id === assistantId ? { ...msg, content: message } : msg,
-              ),
+              prev.some((msg) => msg.id === assistantId)
+                ? prev.map((msg) =>
+                    msg.id === assistantId ? { ...msg, content: message } : msg,
+                  )
+                : [...prev, { id: assistantId, role: 'assistant', content: message }],
             )
           },
         },
-      })
-
-      // 스트리밍 콜백이 누락된 경우 대비
-      setMessages((prev) => {
-        const exists = prev.some((msg) => msg.id === assistantId)
-        if (exists) return prev
-        return [...prev, { id: assistantId, role: 'assistant', content: reply }]
       })
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : '응답을 받지 못했습니다.'
       setMessages((prev) => [
-        ...prev,
+        ...prev.filter(
+          (item) => !(item.id === assistantId && item.content === ''),
+        ),
         { id: nextId(), role: 'error', content: msg },
       ])
     } finally {
       setIsSending(false)
+      setPendingAssistantId(null)
       inputRef.current?.focus()
     }
-  }, [input, isSending, sendMessage, status, withTts])
+  }, [input, isSending, isSpeaking, sendMessage, status, withTts])
+
+  const isThinking =
+    isSending &&
+    pendingAssistantId !== null &&
+    !messages.some((msg) => msg.id === pendingAssistantId && msg.content !== '')
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -125,7 +137,7 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void handleSend()
     }
@@ -133,6 +145,8 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
 
   return (
     <div
+      onPointerEnter={() => setClickThrough(false)}
+      onPointerLeave={() => setClickThrough(true)}
       style={{
         position: 'absolute',
         bottom: '40px',
@@ -226,46 +240,45 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
           maxHeight: '320px',
         }}
       >
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            style={{
-              marginBottom: '10px',
-              textAlign: msg.role === 'user' ? 'right' : 'left',
-            }}
-          >
-            <span
+        {messages
+          .filter((msg) => !(msg.role === 'assistant' && msg.content === ''))
+          .map((msg) => (
+            <div
+              key={msg.id}
               style={{
-                display: 'inline-block',
-                maxWidth: '92%',
-                padding: '8px 12px',
-                borderRadius: '12px',
-                fontSize: msg.role === 'user' ? '18px' : '19px',
-                lineHeight: 1.45,
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-                backgroundColor:
-                  msg.role === 'user'
-                    ? 'rgba(0, 255, 255, 0.15)'
-                    : msg.role === 'error'
-                      ? 'rgba(248, 113, 113, 0.2)'
-                      : 'rgba(255, 255, 255, 0.08)',
-                color:
-                  msg.role === 'error'
-                    ? '#fca5a5'
-                    : msg.role === 'user'
-                      ? '#e0ffff'
-                      : 'white',
+                marginBottom: '10px',
+                textAlign: msg.role === 'user' ? 'right' : 'left',
               }}
             >
-              {msg.content}
-            </span>
-          </div>
-        ))}
-        {isSending &&
-          !messages.some(
-            (msg) => msg.role === 'assistant' && msg.content === '',
-          ) && (
+              <span
+                style={{
+                  display: 'inline-block',
+                  maxWidth: '92%',
+                  padding: '8px 12px',
+                  borderRadius: '12px',
+                  fontSize: msg.role === 'user' ? '18px' : '19px',
+                  lineHeight: 1.45,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  backgroundColor:
+                    msg.role === 'user'
+                      ? 'rgba(0, 255, 255, 0.15)'
+                      : msg.role === 'error'
+                        ? 'rgba(248, 113, 113, 0.2)'
+                        : 'rgba(255, 255, 255, 0.08)',
+                  color:
+                    msg.role === 'error'
+                      ? '#fca5a5'
+                      : msg.role === 'user'
+                        ? '#e0ffff'
+                        : 'white',
+                }}
+              >
+                {msg.content}
+              </span>
+            </div>
+          ))}
+        {isThinking && (
           <p style={{ margin: 0, fontSize: '16px', color: '#888' }}>
             미쿠가 생각 중…
           </p>

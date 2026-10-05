@@ -1,6 +1,7 @@
 import { Suspense, useState } from 'react'
 import { Scene3D } from './components/Scene3D'
 import { ChatPanel } from './components/ChatPanel'
+import { ErrorBoundary } from './components/ErrorBoundary'
 
 function ModelLoadingFallback() {
   return (
@@ -19,6 +20,24 @@ function ModelLoadingFallback() {
   )
 }
 
+function ModelErrorFallback({ error }: { error: Error }) {
+  return (
+    <div style={{
+      width: '100%',
+      height: '100%',
+      display: 'flex',
+      alignItems: 'flex-end',
+      justifyContent: 'center',
+      paddingBottom: '40px',
+      boxSizing: 'border-box',
+      color: '#fca5a5',
+      fontSize: '14px',
+    }}>
+      Miku 모델을 불러오지 못했어요: {error.message}
+    </div>
+  )
+}
+
 function App() {
   const [currentMotion, setCurrentMotion] = useState<string | null>(null)
 
@@ -29,7 +48,6 @@ function App() {
       height: '100vh',
       overflow: 'hidden',
     }}>
-      {/* 3D VRM 모델 영역 */}
       <div style={{
         position: 'absolute',
         left: 0,
@@ -39,9 +57,11 @@ function App() {
         boxSizing: 'border-box',
         pointerEvents: 'auto',
       }}>
-        <Suspense fallback={<ModelLoadingFallback />}>
-          <Scene3D onMotionSelect={setCurrentMotion} />
-        </Suspense>
+        <ErrorBoundary fallback={(error) => <ModelErrorFallback error={error} />}>
+          <Suspense fallback={<ModelLoadingFallback />}>
+            <Scene3D onMotionSelect={setCurrentMotion} />
+          </Suspense>
+        </ErrorBoundary>
       </div>
 
       <ChatPanel currentMotion={currentMotion} />

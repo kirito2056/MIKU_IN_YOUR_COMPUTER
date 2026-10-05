@@ -2,17 +2,37 @@ import { useRef, useEffect, useState } from 'react'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRMExpressionPresetName, VRMHumanBoneName } from '@pixiv/three-vrm'
-import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-vrm-animation'
+import {
+  VRMAnimationLoaderPlugin,
+  VRMLookAtQuaternionProxy,
+  createVRMAnimationClip,
+  type VRMAnimation,
+} from '@pixiv/three-vrm-animation'
 import type { VRM, VRMPose } from '@pixiv/three-vrm'
 import * as THREE from 'three'
 import { useAvatarStore } from '../stores/avatarStore'
 
-const VRM_PATH = '/models/miku_v1.vrm'
-const VRMA_ENABLED = true // miku_v1.vrm과 VRoid VRMA 호환 이슈
-const TALK_MOTION_MIN = 2
-const TALK_MOTION_MAX = 5
+const ASSET_BASE = import.meta.env.BASE_URL
+const VRM_PATH = `${ASSET_BASE}models/miku_v1.vrm`
+const VRMA_ENABLED = true
+const MOTION_COUNT = 7
+const MOTIONS = Array.from(
+  { length: MOTION_COUNT },
+  (_, i) => `VRMA_${String(i + 1).padStart(2, '0')}.vrma`,
+)
+const TALK_MOTION_INDICES = [1, 2, 3, 4]
+const CROSSFADE_SEC = 0.5
+const LOOK_AT_PROXY_NAME = 'lookAtQuaternionProxy'
 
-/** T-pose → 자연스러운 A-pose (팔을 양옆으로 자연스럽게 내림) */
+function randomIndexExcept(count: number, except: number) {
+  if (count <= 1) return 0
+  let next = Math.floor(Math.random() * count)
+  while (next === except) {
+    next = Math.floor(Math.random() * count)
+  }
+  return next
+}
+
 function createNaturalStandPose(): Partial<VRMPose> {
   const q = (x: number, y: number, z: number, angle: number) =>
     new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z), angle).toArray() as [number, number, number, number]
@@ -39,10 +59,10 @@ class VRMAGLTFLoader extends GLTFLoader {
   }
 }
 
-/** 마우스 위치를 3D 공간의 LookAt 타겟으로 변환 */
 function useLookAtTarget() {
   const { camera, size, gl } = useThree()
-  const [mouse, setMouse] = useState<{ x: number; y: number } | null>(null)
+  const mouseRef = useRef<{ x: number; y: number } | null>(null)
+  const ndc = useRef(new THREE.Vector2())
   const targetRef = useRef(new THREE.Object3D())
   const raycaster = useRef(new THREE.Raycaster())
   const plane = useRef(new THREE.Plane(new THREE.Vector3(0, 0, -1), 0))
@@ -55,7 +75,7 @@ function useLookAtTarget() {
       const x = e.clientX - rect.left
       const y = e.clientY - rect.top
       if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
-        setMouse({ x, y })
+        mouseRef.current = { x, y }
       }
     }
     window.addEventListener('pointermove', onMove)
@@ -64,10 +84,9 @@ function useLookAtTarget() {
 
   useFrame(() => {
     if (!size?.width || !size?.height) return
-    const { x: px, y: py } = mouse ?? { x: size.width / 2, y: size.height / 2 }
-    const ndcX = (px / size.width) * 2 - 1
-    const ndcY = -(py / size.height) * 2 + 1
-    raycaster.current.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera)
+    const { x: px, y: py } = mouseRef.current ?? { x: size.width / 2, y: size.height / 2 }
+    ndc.current.set((px / size.width) * 2 - 1, -(py / size.height) * 2 + 1)
+    raycaster.current.setFromCamera(ndc.current, camera)
     if (raycaster.current.ray.intersectPlane(plane.current, intersect.current)) {
       targetRef.current.position.copy(intersect.current)
     }
@@ -76,7 +95,6 @@ function useLookAtTarget() {
   return targetRef.current
 }
 
-/** 자연스러운 서있기 - 호흡 + 미세한 무게 이동 */
 function useIdleBreathing(vrm: VRM | null, active: boolean) {
   const time = useRef(0)
   const tempQuat = useRef(new THREE.Quaternion())
@@ -129,7 +147,6 @@ function useIdleBreathing(vrm: VRM | null, active: boolean) {
   })
 }
 
-/** Idle 깜빡임 - 주기적으로 blink 표현 적용 */
 function useIdleBlink(vrm: VRM | null) {
   const blinkAccum = useRef(0)
   const isBlinking = useRef(false)
@@ -160,14 +177,11 @@ function useIdleBlink(vrm: VRM | null) {
   })
 }
 
-/** TTS 오디오 기반 립싱크 → VRM 표정 */
 function useApplyLipSync(vrm: VRM | null) {
-  const lipSync = useAvatarStore((s) => s.lipSync)
-  const isSpeaking = useAvatarStore((s) => s.isSpeaking)
-
   useFrame(() => {
     if (!vrm?.expressionManager) return
     const em = vrm.expressionManager
+    const { isSpeaking, lipSync } = useAvatarStore.getState()
 
     em.setValue(VRMExpressionPresetName.Aa, isSpeaking ? lipSync.aa : 0)
     em.setValue(VRMExpressionPresetName.Ih, isSpeaking ? lipSync.ih : 0)
@@ -181,11 +195,15 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
   const vrmRef = useRef<VRM | null>(null)
   const mixerRef = useRef<THREE.AnimationMixer | null>(null)
   const currentActionRef = useRef<THREE.AnimationAction | null>(null)
+  const retireTimers = useRef(new Set<ReturnType<typeof setTimeout>>())
+  const finishedWhileSpeaking = useRef(false)
   const [vrmaActive, setVrmaActive] = useState(false)
-  const [currentMotionIndex, setCurrentMotionIndex] = useState(1)
+  const [currentMotionIndex, setCurrentMotionIndex] = useState(() =>
+    Math.floor(Math.random() * MOTIONS.length),
+  )
   const motionBoost = useAvatarStore((s) => s.motionBoost)
   const isSpeaking = useAvatarStore((s) => s.isSpeaking)
-  const prevMotionBoost = useRef(0)
+  const prevMotionBoost = useRef(motionBoost)
   const lookAtTarget = useLookAtTarget()
 
   const gltf = useLoader(VRMGLTFLoader, VRM_PATH) as {
@@ -194,128 +212,125 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
   }
 
   const vrm = gltf.userData?.vrm
-  if (vrm) {
-    console.log('[MikuModel] VRM 로드됨')
-    vrmRef.current = vrm
-    if (vrm.lookAt) {
-      vrm.lookAt.target = lookAtTarget
-      vrm.lookAt.autoUpdate = true
-    }
-  }
 
-  // 초기 랜덤 인덱스 설정 (마운트 시 1번만)
   useEffect(() => {
-    setCurrentMotionIndex(Math.floor(Math.random() * 7) + 1)
-  }, [])
+    vrmRef.current = vrm ?? null
+    if (!vrm?.lookAt) return
+    vrm.lookAt.target = lookAtTarget
+    vrm.lookAt.autoUpdate = true
+    if (!vrm.scene.getObjectByName(LOOK_AT_PROXY_NAME)) {
+      const proxy = new VRMLookAtQuaternionProxy(vrm.lookAt)
+      proxy.name = LOOK_AT_PROXY_NAME
+      vrm.scene.add(proxy)
+    }
+  }, [vrm, lookAtTarget])
 
-  // TTS 시작 시 말하기용 모션(2~5번) 재생
   useEffect(() => {
     if (motionBoost === prevMotionBoost.current) return
     prevMotionBoost.current = motionBoost
-    const talkIndex =
-      TALK_MOTION_MIN +
-      Math.floor(Math.random() * (TALK_MOTION_MAX - TALK_MOTION_MIN + 1))
-    setCurrentMotionIndex(talkIndex)
+    setCurrentMotionIndex((prev) => {
+      const candidates = TALK_MOTION_INDICES.filter((i) => i !== prev)
+      const pool = candidates.length > 0 ? candidates : TALK_MOTION_INDICES
+      return pool[Math.floor(Math.random() * pool.length)]
+    })
   }, [motionBoost])
 
   useEffect(() => {
-    if (!VRMA_ENABLED || !vrm?.humanoid) {
-      console.log('[VRMA] skip:', { VRMA_ENABLED, hasHumanoid: !!vrm?.humanoid })
-      return
-    }
+    if (isSpeaking || !finishedWhileSpeaking.current) return
+    finishedWhileSpeaking.current = false
+    setCurrentMotionIndex((prev) => randomIndexExcept(MOTIONS.length, prev))
+  }, [isSpeaking])
 
-    const motionName = `VRMA_0${currentMotionIndex}.vrma`
-    const vrmaPath = `/motions/${motionName}`
-    
-    if (onMotionSelect) {
-      onMotionSelect(motionName)
-    }
+  useEffect(() => {
+    if (!VRMA_ENABLED || !vrm?.humanoid) return
 
-    console.log('[VRMA] 로드 시작:', vrmaPath)
-    const vrmaLoader = new VRMAGLTFLoader()
-    vrmaLoader.load(
-      vrmaPath,
+    let cancelled = false
+    let mixer: THREE.AnimationMixer | null = null
+    let onFinished: ((e: { action?: THREE.AnimationAction }) => void) | null = null
+
+    const motionName = MOTIONS[currentMotionIndex]
+    onMotionSelect?.(motionName)
+
+    new VRMAGLTFLoader().load(
+      `${ASSET_BASE}motions/${motionName}`,
       (vrmaGltf) => {
-        console.log('[VRMA] 로드 완료:', vrmaGltf)
-        const animations = vrmaGltf.userData?.vrmAnimations
-        console.log('[VRMA] animations:', animations?.length, animations)
-        if (!animations?.length || !vrmRef.current) {
-          console.warn('[VRMA] 재생 불가:', { animationsLen: animations?.length, hasVrm: !!vrmRef.current })
+        if (cancelled) return
+        const animations = vrmaGltf.userData?.vrmAnimations as VRMAnimation[] | undefined
+        if (!animations?.length) {
+          console.warn('[VRMA] 재생 불가:', motionName)
           return
         }
         try {
-          const vrmAnimation = animations[0]
-          const clip = createVRMAnimationClip(vrmAnimation, vrmRef.current as never)
-          console.log('[VRMA] clip 생성:', clip.duration, 'sec')
-          
+          const clip = createVRMAnimationClip(animations[0], vrm)
+
           if (!mixerRef.current) {
-            mixerRef.current = new THREE.AnimationMixer(vrmRef.current.scene)
+            mixerRef.current = new THREE.AnimationMixer(vrm.scene)
           }
-          const mixer = mixerRef.current
-          const newAction = mixer.clipAction(clip)
-          
-          // 반복 재생을 멈추고 한 번만 재생하도록 설정 (루프 종료 후 다른 모션 재생을 위함)
+          const activeMixer = mixerRef.current
+          mixer = activeMixer
+          const newAction = activeMixer.clipAction(clip)
           newAction.setLoop(THREE.LoopOnce, 1)
-          newAction.clampWhenFinished = true // 애니메이션이 끝나면 마지막 프레임에서 정지
-          
-          // 이전 모션에서 새 모션으로 0.5초 동안 부드럽게 크로스페이드
-          if (currentActionRef.current) {
-            newAction.reset()
-            newAction.play()
-            currentActionRef.current.crossFadeTo(newAction, 0.5, true)
-          } else {
-            newAction.play()
+          newAction.clampWhenFinished = true
+
+          const prevAction = currentActionRef.current
+          newAction.reset().play()
+          if (prevAction) {
+            prevAction.crossFadeTo(newAction, CROSSFADE_SEC, true)
+            const timer = setTimeout(() => {
+              retireTimers.current.delete(timer)
+              const prevClip = prevAction.getClip()
+              prevAction.stop()
+              activeMixer.uncacheAction(prevClip)
+              activeMixer.uncacheClip(prevClip)
+            }, CROSSFADE_SEC * 1000)
+            retireTimers.current.add(timer)
           }
           currentActionRef.current = newAction
 
-          // 애니메이션 종료 이벤트 리스너 추가
-          const onFinished = (e: THREE.Event & { action?: THREE.AnimationAction }) => {
-            if (e.action === newAction) {
-              console.log('[VRMA] 애니메이션 종료, 다음 모션 로드 대기')
-              mixer.removeEventListener('finished', onFinished)
-
-              if (useAvatarStore.getState().isSpeaking) {
-                return
-              }
-
-              setCurrentMotionIndex((prev) => {
-                let next = Math.floor(Math.random() * 7) + 1
-                while (next === prev) {
-                  next = Math.floor(Math.random() * 7) + 1
-                }
-                return next
-              })
+          const handleFinished = (e: { action?: THREE.AnimationAction }) => {
+            if (e.action !== newAction) return
+            activeMixer.removeEventListener('finished', handleFinished)
+            if (useAvatarStore.getState().isSpeaking) {
+              finishedWhileSpeaking.current = true
+              return
             }
+            setCurrentMotionIndex((prev) => randomIndexExcept(MOTIONS.length, prev))
           }
-          mixer.addEventListener('finished', onFinished)
+          onFinished = handleFinished
+          activeMixer.addEventListener('finished', handleFinished)
 
           setVrmaActive(true)
-          console.log('[VRMA] 재생 시작')
         } catch (e) {
           console.error('[VRMA] 재생 에러:', e)
           setVrmaActive(false)
         }
       },
-      (progress) => {
-        if (progress?.lengthComputable && typeof progress.total === 'number') {
-          console.log('[VRMA] 로딩:', Math.round((progress.loaded / progress.total) * 100) + '%')
-        }
-      },
+      undefined,
       (err) => {
+        if (cancelled) return
         console.error('[VRMA] 로드 실패:', err)
         setVrmaActive(false)
-      }
+      },
     )
-    
-    // cleanup: 언마운트 시를 위해 useEffect에 따로 뺐으므로 여기선 모션 간 유지되도록 둡니다.
+
+    return () => {
+      cancelled = true
+      if (mixer && onFinished) mixer.removeEventListener('finished', onFinished)
+    }
   }, [vrm, currentMotionIndex, onMotionSelect])
 
-  // 컴포넌트 언마운트 시에만 믹서 정리
   useEffect(() => {
+    const timers = retireTimers.current
     return () => {
-      if (mixerRef.current) {
-        mixerRef.current.stopAllAction()
+      timers.forEach((timer) => clearTimeout(timer))
+      timers.clear()
+      const mixer = mixerRef.current
+      if (mixer) {
+        mixer.stopAllAction()
+        mixer.uncacheRoot(mixer.getRoot())
       }
+      mixerRef.current = null
+      currentActionRef.current = null
     }
   }, [])
 
@@ -337,6 +352,7 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
     } catch (e) {
       console.error('[MikuModel] useFrame 에러:', e)
       mixerRef.current = null
+      currentActionRef.current = null
       requestAnimationFrame(() => setVrmaActive(false))
     }
   })

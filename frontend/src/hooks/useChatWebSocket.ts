@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BACKEND_WS_URL,
+  WS_KEEPALIVE_MS,
   WS_RECONNECT_BASE_MS,
   WS_RECONNECT_MAX_MS,
+  WS_REQUEST_IDLE_TIMEOUT_MS,
 } from '../config'
-import { playOggFromBase64Chunks } from '../utils/playAudio'
+import { useAvatarStore } from '../stores/avatarStore'
+import { playOggFromBase64Chunks, stopCurrentPlayback } from '../utils/playAudio'
 
 export type ConnectionStatus =
   | 'connecting'
@@ -36,49 +39,63 @@ type SendOptions = {
   streamCallbacks?: StreamCallbacks
 }
 
+type Turn = {
+  resolve: (text: string) => void
+  reject: (err: Error) => void
+  callbacks?: StreamCallbacks
+  withTts: boolean
+  text: string | null
+  timer: ReturnType<typeof setTimeout> | null
+}
+
 export function useChatWebSocket() {
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectAttempts = useRef(0)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingResolve = useRef<((text: string) => void) | null>(null)
-  const pendingReject = useRef<((err: Error) => void) | null>(null)
-  const streamCallbacksRef = useRef<StreamCallbacks | undefined>(undefined)
+  const keepaliveTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const turnRef = useRef<Turn | null>(null)
   const audioChunksRef = useRef<string[]>([])
   const playbackId = useRef(0)
+  const lastServerError = useRef<string | null>(null)
   const unmounted = useRef(false)
 
   const [status, setStatus] = useState<ConnectionStatus>('connecting')
   const [statusMessage, setStatusMessage] = useState('연결 중…')
-  const [isSpeaking, setIsSpeaking] = useState(false)
   const [ttsError, setTtsError] = useState<string | null>(null)
 
-  const clearPending = useCallback((err?: Error) => {
-    if (err && pendingReject.current) {
-      pendingReject.current(err)
+  const endTurn = useCallback((err?: Error) => {
+    const turn = turnRef.current
+    if (!turn) return
+    turnRef.current = null
+    if (turn.timer) clearTimeout(turn.timer)
+    if (err) {
+      turn.reject(err)
+    } else {
+      turn.resolve(turn.text ?? '')
     }
-    pendingResolve.current = null
-    pendingReject.current = null
-    streamCallbacksRef.current = undefined
   }, [])
 
-  const finishPending = useCallback((message: string) => {
-    streamCallbacksRef.current?.onEnd?.(message)
-    if (pendingResolve.current) {
-      pendingResolve.current(message)
-    }
-    pendingResolve.current = null
-    pendingReject.current = null
-    streamCallbacksRef.current = undefined
+  const stopAudio = useCallback(() => {
+    playbackId.current += 1
+    audioChunksRef.current = []
+    stopCurrentPlayback()
   }, [])
+
+  const armTurnTimeout = useCallback((ws: WebSocket) => {
+    const turn = turnRef.current
+    if (!turn) return
+    if (turn.timer) clearTimeout(turn.timer)
+    turn.timer = setTimeout(() => {
+      if (turnRef.current !== turn) return
+      endTurn(new Error('응답 시간이 초과되었습니다.'))
+      if (wsRef.current === ws) ws.close()
+    }, WS_REQUEST_IDLE_TIMEOUT_MS)
+  }, [endTurn])
 
   const finishAudio = useCallback(async () => {
-    const id = playbackId.current
+    const id = ++playbackId.current
     const chunks = audioChunksRef.current
     audioChunksRef.current = []
-    if (chunks.length === 0) {
-      setIsSpeaking(false)
-      return
-    }
     try {
       await playOggFromBase64Chunks(chunks)
     } catch (err) {
@@ -87,17 +104,14 @@ export function useChatWebSocket() {
           err instanceof Error ? err.message : '오디오 재생에 실패했습니다.'
         setTtsError(msg)
       }
-    } finally {
-      if (id === playbackId.current) {
-        setIsSpeaking(false)
-      }
     }
   }, [])
 
   const connect = useCallback(() => {
     if (unmounted.current) return
 
-    if (wsRef.current?.readyState === WebSocket.OPEN) return
+    const current = wsRef.current?.readyState
+    if (current === WebSocket.OPEN || current === WebSocket.CONNECTING) return
 
     setStatus('connecting')
     setStatusMessage('연결 중…')
@@ -106,14 +120,21 @@ export function useChatWebSocket() {
     wsRef.current = ws
 
     ws.onopen = () => {
-      if (unmounted.current) return
+      if (unmounted.current || wsRef.current !== ws) return
       reconnectAttempts.current = 0
+      lastServerError.current = null
       setStatus('connected')
       setStatusMessage('연결됨')
+      if (keepaliveTimer.current) clearInterval(keepaliveTimer.current)
+      keepaliveTimer.current = setInterval(() => {
+        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping' }))
+        }
+      }, WS_KEEPALIVE_MS)
     }
 
     ws.onmessage = (event) => {
-      if (unmounted.current) return
+      if (unmounted.current || wsRef.current !== ws) return
       let data: ServerMessage
       try {
         data = JSON.parse(event.data)
@@ -123,83 +144,89 @@ export function useChatWebSocket() {
 
       if (data.type === 'pong') return
 
-      if (data.type === 'stream_start') {
-        streamCallbacksRef.current?.onStart?.()
-        return
-      }
+      const turn = turnRef.current
+      if (turn) armTurnTimeout(ws)
 
-      if (data.type === 'stream_chunk') {
-        streamCallbacksRef.current?.onChunk?.(data.text)
-        return
-      }
-
-      if (data.type === 'stream_end') {
-        finishPending(data.message)
-        return
-      }
-
-      if (data.type === 'response' && pendingResolve.current) {
-        finishPending(data.message)
-        return
-      }
-
-      if (data.type === 'audio_start') {
-        playbackId.current += 1
-        audioChunksRef.current = []
-        setIsSpeaking(true)
-        setTtsError(null)
-        return
-      }
-
-      if (data.type === 'audio_chunk') {
-        audioChunksRef.current.push(data.data)
-        return
-      }
-
-      if (data.type === 'audio_end') {
-        void finishAudio()
-        return
-      }
-
-      if (data.type === 'tts_error') {
-        setIsSpeaking(false)
-        setTtsError(data.message)
-        return
-      }
-
-      if (data.type === 'error') {
-        clearPending(new Error(data.message))
+      switch (data.type) {
+        case 'stream_start':
+          turn?.callbacks?.onStart?.()
+          return
+        case 'stream_chunk':
+          turn?.callbacks?.onChunk?.(data.text)
+          return
+        case 'stream_end':
+        case 'response':
+          if (!turn || turn.text !== null) return
+          turn.text = data.message
+          turn.callbacks?.onEnd?.(data.message)
+          if (!turn.withTts) endTurn()
+          return
+        case 'audio_start':
+          stopAudio()
+          setTtsError(null)
+          useAvatarStore.getState().triggerSpeakingMotion()
+          return
+        case 'audio_chunk':
+          audioChunksRef.current.push(data.data)
+          return
+        case 'audio_end':
+          if (turn?.timer) {
+            clearTimeout(turn.timer)
+            turn.timer = null
+          }
+          void finishAudio().finally(() => {
+            if (turnRef.current === turn) endTurn()
+          })
+          return
+        case 'tts_error':
+          setTtsError(data.message)
+          endTurn()
+          return
+        case 'error':
+          if (turn) {
+            endTurn(new Error(data.message))
+          } else {
+            lastServerError.current = data.message
+            setStatus('error')
+            setStatusMessage(data.message)
+          }
+          return
       }
     }
 
     ws.onclose = () => {
-      if (unmounted.current) return
+      if (unmounted.current || wsRef.current !== ws) return
       wsRef.current = null
-      clearPending(new Error('연결이 끊어졌습니다.'))
-      setIsSpeaking(false)
-      audioChunksRef.current = []
+      if (keepaliveTimer.current) {
+        clearInterval(keepaliveTimer.current)
+        keepaliveTimer.current = null
+      }
+      endTurn(new Error(lastServerError.current ?? '연결이 끊어졌습니다.'))
+      stopAudio()
 
       const delay = Math.min(
         WS_RECONNECT_BASE_MS * 2 ** reconnectAttempts.current,
         WS_RECONNECT_MAX_MS,
       )
       reconnectAttempts.current += 1
-      setStatus('disconnected')
+      const reason = lastServerError.current
+      setStatus(reason ? 'error' : 'disconnected')
       setStatusMessage(
-        `재연결 중… (${reconnectAttempts.current}번째, ${Math.round(delay / 1000)}초 후)`,
+        `${reason ? `${reason} · ` : ''}재연결 중… (${reconnectAttempts.current}번째, ${Math.round(delay / 1000)}초 후)`,
       )
 
       reconnectTimer.current = setTimeout(() => {
+        reconnectTimer.current = null
         connect()
       }, delay)
     }
 
     ws.onerror = () => {
-      if (unmounted.current) return
+      if (unmounted.current || wsRef.current !== ws) return
       setStatus('error')
-      setStatusMessage('연결 오류')
+      setStatusMessage(lastServerError.current ?? '연결 오류')
     }
-  }, [clearPending, finishAudio, finishPending])
+  }, [armTurnTimeout, endTurn, finishAudio, stopAudio])
 
   useEffect(() => {
     unmounted.current = false
@@ -209,12 +236,19 @@ export function useChatWebSocket() {
       unmounted.current = true
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current)
+        reconnectTimer.current = null
       }
-      clearPending(new Error('연결 종료'))
-      wsRef.current?.close()
+      if (keepaliveTimer.current) {
+        clearInterval(keepaliveTimer.current)
+        keepaliveTimer.current = null
+      }
+      endTurn(new Error('연결 종료'))
+      stopAudio()
+      const ws = wsRef.current
       wsRef.current = null
+      ws?.close()
     }
-  }, [connect, clearPending])
+  }, [connect, endTurn, stopAudio])
 
   const sendMessage = useCallback(
     (message: string, options?: SendOptions): Promise<string> => {
@@ -223,28 +257,35 @@ export function useChatWebSocket() {
         return Promise.reject(new Error('백엔드에 연결되어 있지 않습니다.'))
       }
 
-      if (pendingResolve.current) {
+      if (turnRef.current) {
         return Promise.reject(new Error('이전 메시지 처리 중입니다.'))
       }
 
       setTtsError(null)
-      streamCallbacksRef.current = options?.streamCallbacks
+      const withTts = options?.withTts ?? false
 
       return new Promise((resolve, reject) => {
-        pendingResolve.current = resolve
-        pendingReject.current = reject
+        turnRef.current = {
+          resolve,
+          reject,
+          callbacks: options?.streamCallbacks,
+          withTts,
+          text: null,
+          timer: null,
+        }
+        armTurnTimeout(ws)
         ws.send(
           JSON.stringify({
             type: 'chat',
             message,
             stream: options?.stream ?? true,
-            with_tts: options?.withTts ?? false,
+            with_tts: withTts,
           }),
         )
       })
     },
-    [],
+    [armTurnTimeout],
   )
 
-  return { status, statusMessage, sendMessage, isSpeaking, ttsError }
+  return { status, statusMessage, sendMessage, ttsError }
 }

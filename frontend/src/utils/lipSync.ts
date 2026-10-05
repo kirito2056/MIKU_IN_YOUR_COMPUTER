@@ -1,6 +1,5 @@
 import type { LipSyncShape } from '../stores/avatarStore'
 
-/** TTS 오디오 AnalyserNode → VRM 모음(aa/ih/ou/ee/oh) 가중치 */
 export function computeLipSync(analyser: AnalyserNode): LipSyncShape {
   const timeData = new Uint8Array(analyser.fftSize)
   const freqData = new Uint8Array(analyser.frequencyBinCount)
