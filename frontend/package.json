@@ -10,9 +10,8 @@
     "electron:start": "electron ."
   },
   "dependencies": {
-    "@pixiv/three-vrm": "^2.0.0",
-    "@pixiv/three-vrm-animation": "^3.5.0",
-    "@react-three/drei": "^9.96.1",
+    "@pixiv/three-vrm": "^3.5.5",
+    "@pixiv/three-vrm-animation": "^3.5.5",
     "@react-three/fiber": "^8.15.14",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
@@ -24,8 +23,7 @@
     "@types/react-dom": "^18.2.17",
     "@types/three": "^0.160.0",
     "@vitejs/plugin-react": "^4.2.1",
-    "electron": "^28.1.0",
-    "electron-builder": "^24.9.1",
+    "electron": "^44.5.1",
     "typescript": "^5.3.3",
     "vite": "^5.0.10"
   }
