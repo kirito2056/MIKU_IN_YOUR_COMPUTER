@@ -46,23 +46,26 @@ class ManagedServer:
         on_exit: Callable[[int], Exception],
         on_timeout: Callable[[], Exception],
     ) -> None:
-        self._log_file = open(log_path, "a", encoding="utf-8")
-        self._proc = subprocess.Popen(
-            cmd,
-            stdout=self._log_file,
-            stderr=subprocess.STDOUT,
-            cwd=str(PROJECT_ROOT),
-        )
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            returncode = self._proc.poll()
-            if returncode is not None:
-                self.stop()
-                raise on_exit(returncode)
-            if health_ok(self.server_url):
-                return
-            time.sleep(0.5)
-        raise on_timeout()
+        try:
+            self._log_file = open(log_path, "a", encoding="utf-8")
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                cwd=str(PROJECT_ROOT),
+            )
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                returncode = self._proc.poll()
+                if returncode is not None:
+                    raise on_exit(returncode)
+                if health_ok(self.server_url):
+                    return
+                time.sleep(0.5)
+            raise on_timeout()
+        except BaseException:
+            self.stop()
+            raise
 
     def stop(self) -> bool:
         terminated = False

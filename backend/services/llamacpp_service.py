@@ -1,8 +1,3 @@
-"""
-llama.cpp 서버 기반 LLM 서비스
-로컬 llama-server(OpenAI 호환 API)를 호출해 추론합니다.
-서버가 떠 있지 않으면 GGUF 모델로 자동 기동합니다.
-"""
 from __future__ import annotations
 
 import json
@@ -23,12 +18,10 @@ NO_THINKING = {"enable_thinking": False}
 
 
 class LlamaCppServiceError(Exception):
-    """llama-server 호출 실패"""
+    pass
 
 
 class LlamaCppService:
-    """llama-server HTTP API를 사용하는 LLM 서비스 (LLMService와 동일 인터페이스)"""
-
     def __init__(
         self,
         server_url: str = DEFAULT_SERVER_URL,
@@ -49,10 +42,18 @@ class LlamaCppService:
         self._is_loaded = False
 
         if health_ok(self.server_url):
-            print(f"✅ llama-server 연결됨: {self.server_url}")
+            print(
+                f"✅ 이미 떠 있는 llama-server에 연결됨: {self.server_url} "
+                "(이 백엔드가 띄운 프로세스가 아니라 종료 시 정리하지 않음. "
+                "이전 실행이 남긴 프로세스라면 직접 종료할 것)"
+            )
             self._is_loaded = True
         elif autostart:
-            self._start_server()
+            try:
+                self._start_server()
+            except BaseException:
+                self._server.stop()
+                raise
 
     @staticmethod
     def _resolve_path(path: str) -> Path:
@@ -147,7 +148,6 @@ class LlamaCppService:
         top_p: float = 0.9,
         **kwargs,
     ) -> str:
-        """단발 응답 생성"""
         return self.chat_messages(
             self._build_messages(user_message),
             max_new_tokens=max_new_tokens,
@@ -178,32 +178,31 @@ class LlamaCppService:
             yielded = False
             error = None
             try:
-                r = requests.post(
+                with requests.post(
                     f"{self.server_url}/v1/chat/completions",
                     json=payload,
                     stream=True,
                     timeout=300,
-                )
-                if r.status_code == 500 and PARSE_FAILURE_MARKER in r.text:
-                    error = r.text
-                else:
-                    r.raise_for_status()
-                    for raw in r.iter_lines():
-                        # SSE 응답에 charset이 없으면 requests가 latin-1로 잘못 디코딩하므로 직접 UTF-8 처리
-                        line = raw.decode("utf-8") if raw else ""
-                        if not line.startswith("data: "):
-                            continue
-                        data = line[len("data: "):]
-                        if data == "[DONE]":
-                            break
-                        event = json.loads(data)
-                        if "error" in event:
-                            error = json.dumps(event["error"], ensure_ascii=False)
-                            break
-                        content = event["choices"][0].get("delta", {}).get("content")
-                        if content:
-                            yielded = True
-                            yield content
+                ) as r:
+                    if r.status_code == 500 and PARSE_FAILURE_MARKER in r.text:
+                        error = r.text
+                    else:
+                        r.raise_for_status()
+                        for raw in r.iter_lines():
+                            line = raw.decode("utf-8") if raw else ""
+                            if not line.startswith("data: "):
+                                continue
+                            data = line[len("data: "):]
+                            if data == "[DONE]":
+                                break
+                            event = json.loads(data)
+                            if "error" in event:
+                                error = json.dumps(event["error"], ensure_ascii=False)
+                                break
+                            content = event["choices"][0].get("delta", {}).get("content")
+                            if content:
+                                yielded = True
+                                yield content
             except requests.RequestException as e:
                 raise LlamaCppServiceError(f"llama-server 스트리밍 실패: {e}") from e
             if error is not None and yielded:
@@ -221,7 +220,6 @@ class LlamaCppService:
         top_p: float = 0.9,
         **kwargs,
     ) -> Iterator[str]:
-        """토큰 단위 스트리밍 응답 생성 (SSE)"""
         yield from self.chat_messages_stream(
             self._build_messages(user_message),
             max_new_tokens=max_new_tokens,
@@ -235,7 +233,6 @@ class LlamaCppService:
         self._is_loaded = False
 
 
-# 전역 서비스 인스턴스 (싱글톤)
 _llamacpp_service: Optional[LlamaCppService] = None
 
 
@@ -248,6 +245,9 @@ def get_llamacpp_service(**kwargs) -> LlamaCppService:
             server_exe=os.getenv("LLAMA_SERVER_EXE") or None,
             ctx_size=int(os.getenv("LLAMA_CTX_SIZE", "4096")),
             n_gpu_layers=int(os.getenv("LLAMA_NGL", "99")),
-            **kwargs,
+            **{
+                "autostart": os.getenv("LLAMA_AUTOSTART", "true").lower() == "true",
+                **kwargs,
+            },
         )
     return _llamacpp_service

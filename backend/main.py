@@ -1,9 +1,3 @@
-"""MIKU IN YOUR COMPUTER 백엔드 엔트리포인트.
-
-앱 생성·lifespan(모델 로드/언로드)·CORS만 담당하고,
-엔드포인트는 routers/(chat·tts·vision)에 나눠져 있다.
-"""
-
 import asyncio
 import os
 import sys
@@ -13,7 +7,6 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-# 환경 변수 로드 (services import 전에 실행)
 load_dotenv()
 
 from services.llamacpp_service import get_llamacpp_service
@@ -22,10 +15,28 @@ from services.tts_service import get_tts_service
 from services.vision_service import get_vision_service, VisionServiceError
 from routers import chat, tts, vision
 
+DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "file://",
+    "null",
+]
+
+
+def load_allowed_origins() -> list[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", "").strip()
+    if not raw:
+        return list(DEFAULT_ALLOWED_ORIGINS)
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+ALLOWED_ORIGINS = load_allowed_origins()
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """서버 시작 시 모델 로드, 종료 시 언로드."""
     tts_service = get_tts_service()
     app.state.tts_service = tts_service
     tts_status = tts_service.health_status()
@@ -38,32 +49,13 @@ async def lifespan(app: FastAPI):
 
     app.state.llm_service = None
     try:
-        # llamacpp(기본): llama-server + GGUF / transformers: HF 4-bit 로드
-        llm_backend = os.getenv("LLM_BACKEND", "llamacpp").lower()
-
-        if llm_backend == "llamacpp":
-            print("🚀 LLM 서비스 초기화 중... (llama.cpp)")
-            app.state.llm_service = get_llamacpp_service()
+        print("🚀 LLM 서비스 초기화 중... (llama.cpp)")
+        app.state.llm_service = await asyncio.to_thread(get_llamacpp_service)
+        if app.state.llm_service._is_loaded:
+            print("✅ LLM 서비스 준비 완료!")
         else:
-            # transformers 백엔드에서만 torch/transformers를 로드한다.
-            # (llamacpp 기본 경로에서는 torch 미설치여도 서버가 뜬다.)
-            from services.llm_service import get_llm_service
-
-            model_path = os.getenv("LLM_MODEL_PATH", "models/Gemma4_12B")
-            lora_path = os.getenv("LORA_PATH", "models/outputs/miku_gemma4_v6")
-            use_4bit = os.getenv("USE_4BIT", "true").lower() == "true"
-
-            print(f"🚀 LLM 서비스 초기화 중... (transformers)")
-            print(f"   모델 경로: {model_path}")
-            if lora_path:
-                print(f"   LoRA 경로: {lora_path}")
-
-            app.state.llm_service = get_llm_service(
-                model_path=model_path,
-                lora_path=lora_path,
-                use_4bit=use_4bit
-            )
-        print("✅ LLM 서비스 준비 완료!")
+            print("⚠️  llama-server 미연결 (LLAMA_AUTOSTART=false). /chat 엔드포인트는 사용할 수 없습니다.")
+            app.state.llm_service = None
     except Exception as e:
         print(f"⚠️  모델 로딩 실패: {e}")
         print("   API는 모델 없이 실행됩니다. /chat 엔드포인트는 사용할 수 없습니다.")
@@ -73,14 +65,14 @@ async def lifespan(app: FastAPI):
 
     if os.getenv("VISION_AUTOSTART", "false").lower() == "true":
         try:
-            get_vision_service().start()
+            await asyncio.to_thread(get_vision_service().start)
             print("✅ Vision(Eye1) 서비스 시작 (웹캠 캡처 중)")
         except VisionServiceError as e:
             print(f"⚠️  Vision 시작 실패: {e}")
 
     yield
 
-    get_vision_service().stop()
+    await asyncio.to_thread(get_vision_service().stop)
     await asyncio.to_thread(close_memory_service, app.state.llm_service)
     if app.state.llm_service is not None:
         app.state.llm_service.unload_model()
@@ -88,12 +80,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="MIKU IN YOUR COMPUTER (Backend)", lifespan=lifespan)
+app.state.allowed_origins = ALLOWED_ORIGINS
 
-# CORS 설정 (Frontend 접속 허용)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 실제 배포 시에는 구체적인 출처로 제한 권장
-    allow_credentials=True,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -131,4 +123,4 @@ async def health_check(request: Request):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)

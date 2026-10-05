@@ -1,8 +1,7 @@
-"""채팅 라우터 — REST(/api/chat) + WebSocket(/ws/chat) 스트리밍."""
-
 import asyncio
 import base64
-from threading import Thread
+import logging
+from threading import Event, Thread
 
 from fastapi import (
     APIRouter,
@@ -20,12 +19,12 @@ from services.tts_service import TTSServiceError
 from services.vision_service import get_vision_service
 
 router = APIRouter(tags=["chat"])
+logger = logging.getLogger(__name__)
 
 TTS_WS_CHUNK_BYTES = 48 * 1024
 
 
 def _with_vision_context(user_message: str) -> str:
-    """Vision(Eye1)이 켜져 있고 상태가 신선하면 '[시각] ...' 맥락을 앞에 붙인다."""
     ctx = get_vision_service().get_context_text()
     if ctx is None:
         return user_message
@@ -33,7 +32,6 @@ def _with_vision_context(user_message: str) -> str:
 
 
 def get_loaded_llm(request: Request):
-    """로드 완료된 LLM 서비스를 반환. 미로드면 503."""
     llm_service = request.app.state.llm_service
     if llm_service is None or not llm_service._is_loaded:
         raise HTTPException(
@@ -43,15 +41,17 @@ def get_loaded_llm(request: Request):
     return llm_service
 
 
-async def _memory_service_for(llm_service, use_memory: bool):
-    if not use_memory or not hasattr(llm_service, "chat_messages"):
+async def _memory_service_for(use_memory: bool):
+    if not use_memory:
         return None
     return await asyncio.to_thread(get_memory_service)
 
 
+_rest_conversation_lock = asyncio.Lock()
+
+
 @router.post("/api/chat", response_model=ChatResponse)
 async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm)):
-    """REST API 채팅 엔드포인트"""
     try:
         message = _with_vision_context(request.message) if request.use_vision else request.message
         gen_kwargs = {
@@ -59,34 +59,32 @@ async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm
             "temperature": request.temperature,
             "top_p": request.top_p,
         }
-        memory_service = await _memory_service_for(llm_service, request.use_memory)
-        memory = (
-            await asyncio.to_thread(memory_service.default_conversation)
-            if memory_service is not None else None
-        )
-        if memory is not None:
-            insight, messages = await asyncio.to_thread(
-                memory.prepare, request.message, llm_service, message
-            )
-            response = await asyncio.to_thread(
-                llm_service.chat_messages, messages, **gen_kwargs
-            )
-            memory.after_exchange(
-                request.message, response, llm_service,
-                emotion=(insight or {}).get("숨은_감정"),
-            )
+        memory_service = await _memory_service_for(request.use_memory)
+        if memory_service is not None:
+            async with _rest_conversation_lock:
+                memory = await asyncio.to_thread(memory_service.default_conversation)
+                insight, messages = await asyncio.to_thread(
+                    memory.prepare, request.message, llm_service, message
+                )
+                response = await asyncio.to_thread(
+                    llm_service.chat_messages, messages, **gen_kwargs
+                )
+                memory.after_exchange(
+                    request.message, response, llm_service,
+                    emotion=(insight or {}).get("숨은_감정"),
+                )
         else:
             response = await asyncio.to_thread(llm_service.chat, message, **gen_kwargs)
         return ChatResponse(
             response=response,
             model_loaded=True
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"응답 생성 실패: {str(e)}")
+    except Exception:
+        logger.exception("REST 채팅 응답 생성 실패")
+        raise HTTPException(status_code=500, detail="응답 생성 실패")
 
 
 async def _stream_tts_over_ws(websocket: WebSocket, text: str) -> None:
-    """LLM 응답 텍스트를 TTS로 합성해 WebSocket으로 base64 청크 전송."""
     tts_service = websocket.app.state.tts_service
     if tts_service is None or not tts_service.is_configured():
         await websocket.send_json({
@@ -128,13 +126,22 @@ async def _stream_llm_over_ws(
     temperature: float = 0.7,
     top_p: float = 0.9,
 ) -> str:
-    """LLM 토큰 스트리밍 후 전체 텍스트 반환."""
     await websocket.send_json({"type": "stream_start"})
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
+    cancelled = Event()
+
+    def emit(item) -> None:
+        if cancelled.is_set():
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        except RuntimeError:
+            cancelled.set()
 
     def producer() -> None:
+        stream = None
         try:
             if messages is not None:
                 stream = llm_service.chat_messages_stream(
@@ -151,23 +158,31 @@ async def _stream_llm_over_ws(
                     top_p=top_p,
                 )
             for chunk in stream:
-                loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
-            loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+                if cancelled.is_set():
+                    break
+                emit(("chunk", chunk))
+            emit(("done", None))
         except Exception as exc:
-            loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+            emit(("error", exc))
+        finally:
+            if stream is not None:
+                stream.close()
 
     Thread(target=producer, daemon=True).start()
 
     parts: list[str] = []
-    while True:
-        kind, payload = await queue.get()
-        if kind == "chunk":
-            parts.append(payload)
-            await websocket.send_json({"type": "stream_chunk", "text": payload})
-        elif kind == "done":
-            break
-        elif kind == "error":
-            raise payload
+    try:
+        while True:
+            kind, payload = await queue.get()
+            if kind == "chunk":
+                parts.append(payload)
+                await websocket.send_json({"type": "stream_chunk", "text": payload})
+            elif kind == "done":
+                break
+            elif kind == "error":
+                raise payload
+    finally:
+        cancelled.set()
 
     full_text = "".join(parts)
     await websocket.send_json({"type": "stream_end", "message": full_text})
@@ -176,7 +191,11 @@ async def _stream_llm_over_ws(
 
 @router.websocket("/ws/chat")
 async def websocket_endpoint(websocket: WebSocket):
-    """WebSocket 채팅 엔드포인트"""
+    origin = websocket.headers.get("origin")
+    allowed = getattr(websocket.app.state, "allowed_origins", [])
+    if origin is not None and origin not in allowed:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
 
     llm_service = websocket.app.state.llm_service
@@ -233,7 +252,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
                     memory = None
                     memory_service = await _memory_service_for(
-                        llm_service, data.get("use_memory", True)
+                        data.get("use_memory", True)
                     )
                     if memory_service is not None:
                         if conversation is None:
