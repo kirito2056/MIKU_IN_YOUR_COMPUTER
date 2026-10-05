@@ -303,7 +303,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "잘 자"
+        "content": "이제 잘게"
       },
       {
         "role": "assistant",
@@ -3483,7 +3483,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "오늘 하루 어땠어?"
+        "content": "넌 오늘 하루 괜찮았어?"
       },
       {
         "role": "assistant",

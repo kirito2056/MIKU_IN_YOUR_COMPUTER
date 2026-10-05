@@ -2811,7 +2811,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "나 왔어"
+        "content": "나 지금 막 왔어"
       },
       {
         "role": "assistant",

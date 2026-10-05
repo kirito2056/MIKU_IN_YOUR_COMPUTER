@@ -3,7 +3,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "나 왔어"
+        "content": "나 이제 들어왔어"
       },
       {
         "role": "assistant",
