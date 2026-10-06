@@ -109,6 +109,7 @@ class LlamaCppService:
         top_p: float = 0.9,
         response_format: Optional[Dict] = None,
         chat_template_kwargs: Optional[Dict] = None,
+        grammar: Optional[str] = None,
         **kwargs,
     ) -> str:
         payload = {
@@ -119,6 +120,8 @@ class LlamaCppService:
         }
         if response_format is not None:
             payload["response_format"] = response_format
+        if grammar is not None:
+            payload["grammar"] = grammar
         payload["chat_template_kwargs"] = (
             NO_THINKING if chat_template_kwargs is None else chat_template_kwargs
         )

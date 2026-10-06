@@ -27,6 +27,10 @@ REQUIRED_SCHEMA_OBJECTS = (
 T = TypeVar("T")
 
 HONESTY_LINE = "아래 기억에 없는 사실은 아는 척하지 말고 솔직하게 모른다고 해."
+RECALL_LINE = (
+    "기억을 꺼낼 때는 적힌 내용만 말해. 적혀 있지 않은 때(아침, 며칠 전, 몇 주 뒤), "
+    "순위, 관계, 마스터의 표정·행동은 덧붙이지 마."
+)
 WEEKDAYS = "월화수목금토일"
 FACTS_HEADER = "[미쿠가 기억하고 있는 것]"
 EPISODES_HEADER = "[예전 대화에서 떠오르는 것 — 마스터가 했던 이야기. 위 기억 목록과 다르면 위 목록이 최신]"
@@ -36,21 +40,19 @@ RECALL_WORDS = (
 )
 QUESTION_ENDINGS = re.compile(r"([?？]|니|냐|나|까)\s*$")
 
-ANALYZE_FIELD_MAX_CHARS = 60
-ANALYZE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        key: {"type": "string", "maxLength": ANALYZE_FIELD_MAX_CHARS}
-        for key in ("숨은_감정", "미쿠가_해야_할_것", "피해야_할_것")
-    },
-    "required": ["숨은_감정", "미쿠가_해야_할_것", "피해야_할_것"],
-    "additionalProperties": False,
-}
+ANALYZE_LINE_MAX_CHARS = 40
+ANALYZE_GRAMMAR = (
+    'root ::= "감정: " line "\\n반응: " line\n'
+    f"line ::= [^\\n]{{1,{ANALYZE_LINE_MAX_CHARS}}}\n"
+)
+ANALYZE_LINE = re.compile(r"감정: (?P<emotion>.+)\n반응: (?P<reaction>.+)")
 
 ANALYZE_PROMPT = (
     "다음 대화의 마지막 마스터 발화를 분석해. "
-    "말 뒤에 숨은 감정과, 미쿠(AI 친구)가 어떻게 반응해야 좋을지 판단해. "
-    "각 항목은 한 문장으로 짧게.\n\n"
+    "말 뒤에 숨은 감정과, 미쿠(AI 친구)가 어떻게 반응해야 좋을지 판단해.\n"
+    "아래 두 줄 형식으로만, 각 줄은 짧은 구절로:\n"
+    "감정: <숨은 감정>\n"
+    "반응: <해야 할 반응> (<피해야 할 반응> 금지)\n\n"
     "{memory}\n대화:\n{dialogue}"
 )
 
@@ -150,8 +152,9 @@ def render_system_prompt(
         )
     else:
         lines = "(관련 기억 없음 — 언급하지 말 것)"
+    honesty = f"{HONESTY_LINE}\n{RECALL_LINE}" if facts or episodes else HONESTY_LINE
     system = (
-        f"{MIKU_SYSTEM_PROMPT}\n{today_line(today)}\n{HONESTY_LINE}\n\n"
+        f"{MIKU_SYSTEM_PROMPT}\n{today_line(today)}\n{honesty}\n\n"
         f"{FACTS_HEADER}\n{lines}"
     )
     if episodes:
@@ -163,8 +166,7 @@ def render_system_prompt(
             "\n\n[미쿠의 속마음 — 대화에 나온 적 없는 생각이므로 "
             "인용하거나 '말했잖아'라고 주장하지 말 것. 반응의 방향에만 반영]\n"
             f"- 마스터의 숨은 감정: {insight.get('숨은_감정', '')}\n"
-            f"- 좋은 반응: {insight.get('미쿠가_해야_할_것', '')}\n"
-            f"- 나쁜 반응: {insight.get('피해야_할_것', '')}"
+            f"- 반응 방향: {insight.get('반응', '')}"
         )
     return system
 
@@ -492,15 +494,15 @@ class MemoryService:
         try:
             raw = llm_service.chat_messages(
                 [{"role": "user", "content": ANALYZE_PROMPT.format(memory=memory, dialogue=dialogue)}],
-                max_new_tokens=400,
+                max_new_tokens=120,
                 temperature=0.3,
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {"name": "analysis", "schema": ANALYZE_SCHEMA},
-                },
+                grammar=ANALYZE_GRAMMAR,
             )
-            insight = json.loads(raw)
-            return insight if isinstance(insight, dict) else None
+            match = ANALYZE_LINE.fullmatch(raw.strip())
+            if match is None:
+                print(f"⚠️ 상황 분석 형식 불일치 (직답 모드로 진행): {raw!r}")
+                return None
+            return {"숨은_감정": match["emotion"].strip(), "반응": match["reaction"].strip()}
         except Exception as e:
             print(f"⚠️ 상황 분석 실패 (직답 모드로 진행): {e}")
             return None
