@@ -9,6 +9,11 @@ MIKU 시스템의 전반적인 성능을 최적화하여 사용자 경험을 향
 - 벡터 검색 최적화: `docs/backend/vector_search_optimization.md`
 - 시스템 모니터링: `docs/backend/monitoring.md`
 
+> 이 문서의 코드는 설계 예시다. 현재 구현 기준:
+> - DB: `psycopg2` 단일 연결 + `asyncio.to_thread`, 테이블 `conversation_turns`/`conversation_summaries`/`knowledge_facts`(시간 컬럼 `created_at`), Docker Postgres 호스트 포트 5433·DB `miku` (`DATABASE_URL`)
+> - 모델: LLM·임베딩 모두 llama-server 서브프로세스(GGUF)라 백엔드 프로세스에서 torch로 모델을 올리지 않는다
+> - 캐싱·배치·GPU 할당·L3 아카이브는 미구현
+
 ---
 
 ## 2. 캐싱 전략
@@ -677,7 +682,7 @@ async def get_conversations_paginated(
         }
 ```
 
-### 5.3. 연결 풀링
+### 5.3. 연결 풀링 (설계 예시 — 현재는 psycopg2 단일 연결, `localhost:5433/miku`)
 
 ```python
 import asyncpg

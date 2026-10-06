@@ -1,11 +1,11 @@
 # 미쿠 성격 학습용 Chat 데이터셋 (`miku_chat/`)
 
-학습 스크립트: `backend/finetuning/train_lora.py`  
+학습 스크립트: `backend/finetuning/train_lora_gemma4.py`  
 데이터 경로: `backend/finetuning/datasets/miku_chat/` (저장소 루트 기준)
 
 ## 로딩 방식
 
-- 기본 인자: `--dataset_path datasets/miku_chat` (`backend` 작업 디렉터리에서 실행할 때 기준).
+- 기본 인자: `--dataset_path datasets/miku_chat` 실행 위치와 상관없이 **`backend/finetuning/` 기준**으로 해석한다.
 - 해당 디렉터리 **이하의 모든 `*.json`**을 합쳐 로드한다.
 - 파일명이 `_`로 시작하는 JSON(`_manifest.json` 등)은 로더에서 **제외**한다.
 
@@ -18,7 +18,7 @@
 | `safety_intrusion` | 침입 대응, 삭제·언인스톨, 비밀·생존 |
 | `care_comfort` | 위로, 무거운 고민, 감정 케어, 재회·하치코 톤 |
 | `wellness_habits` | 물·수면·자세·술·카페인 등 건강 잔소리 |
-| `playful_daily` | 가벼운 잡담, 츤, 쇼핑·일상 농담 (키워드 미매칭 시 많이 여기로 분류) |
+| `playful_daily` | 가벼운 잡담, 츤, 쇼핑·일상 농담, 장기 일상대화(`longchat_multiturn.json`) |
 | `tech_coding` | 개발·도구·모델·인프라 설명 |
 | `world_system` | 로컬/오프라인, 아키텍처, docs, 프로젝트 메타 |
 | `sensory_io` | 음성 파이프라인, 시각·화면, 제스처, 환경음 |
@@ -26,8 +26,9 @@
 
 `system` 메시지가 이미 들어 있는 레코드(`memory_recall`)는 학습 시 미쿠 시스템 프롬프트를 덧붙이지 않고 그대로 쓴다 (`--system_prompt_ratio` 미적용).
 
-분류 규칙·같은 질문에 대한 응답 변형 추가는 `backend/finetuning/split_miku_dataset.py`를 본다.  
-재분할 시 입력으로 `backend/finetuning/datasets/miku_merged_chat.json` 등 **단일 JSON 배열**을 둘 수 있다 (`split_miku_dataset.py`의 폴백 경로).
+폴더마다 `chat.json`(단발)·`multiturn.json`(멀티턴)이 기본이고, 목적별 파일이 더 있다 (`identity_relation/adversarial*.json`·`pressure_multiturn.json` 등). 건수는 `_manifest.json` 참고.
+
+동일 응답 과편중은 `finetuning/cap_repetition.py --cap N`으로 제한한다 (`--dry-run`으로 분포만 확인).
 
 ## 데이터 추가 방법
 
@@ -37,9 +38,11 @@
 ```bash
 cd backend
 python finetuning/merge_datasets.py \
-  --into datasets/miku_chat/playful_daily/chat.json \
-  --custom datasets/새대화.json
+  --into finetuning/datasets/miku_chat/playful_daily/chat.json \
+  --custom finetuning/datasets/새대화.json
 ```
+
+`--into`/`--custom`/`--out`은 **현재 작업 디렉터리 기준**이다 (학습 스크립트의 `--dataset_path`와 다름).
 
 동일한 사용자 발화에 대해 **`assistant` 문장만 다른 항목**을 여러 개 두면, 파인튜닝 시 표현 다양성에 유리하다.
 

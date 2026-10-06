@@ -57,7 +57,7 @@ python finetuning/check_eval_leakage.py
 
 - `train_lora_gemma4.py`: Gemma 4 12B QLoRA 파인튜닝 (기본값 = v6 설정)
 - `completion_collator.py`: 응답 구간에만 loss를 거는 collator
-- `model_utils.py`: 모델 경로 해석, Gemma 4 판별, 데이터 로딩 등 공용 함수
+- `model_utils.py`: 모델 경로 해석, 데이터 로딩 등 공용 함수
 - `test_model.py`: 파인튜닝된 모델 테스트 스크립트
 - `generate_memory_recall_data.py`: 실서빙과 같은 기억 블록 시스템 프롬프트로 `memory_recall/recall_multiturn.json` 생성
 - `check_eval_leakage.py`: 학습 데이터와 회귀 평가 시나리오 겹침 점검
@@ -69,8 +69,8 @@ python finetuning/check_eval_leakage.py
 ### 파인튜닝용 데이터 추가하기
 
 1. **형식**: `datasets/custom_miku_example.json` 처럼 `messages` 배열 (user/assistant).
-2. **병합**: `python finetuning/merge_datasets.py --into datasets/miku_chat/playful_daily/chat.json --custom datasets/내대화.json`  
-   또는 전체를 한 파일로: `--base datasets/miku_chat --custom ... --out datasets/miku_merged_chat.json`
+2. **병합**: `python finetuning/merge_datasets.py --into finetuning/datasets/miku_chat/playful_daily/chat.json --custom finetuning/datasets/내대화.json`  
+   또는 전체를 한 파일로: `--base finetuning/datasets/miku_chat --custom ... --out finetuning/datasets/miku_merged_chat.json`
 3. **학습**: 기본은 `--dataset_path datasets/miku_chat` (디렉터리 전체 로드). 단일 파일이면 해당 `.json` 경로 지정.
 
 ## 상세 가이드

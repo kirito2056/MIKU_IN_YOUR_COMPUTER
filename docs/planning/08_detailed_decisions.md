@@ -7,18 +7,19 @@
 ## 1. 기술 스택 (Technology Stack) - **[CONFIRMED]**
 
 ### 1.1. Frontend State Management
--   **결정**: **Zustand + TanStack Query**
+-   **결정**: **Zustand** (TanStack Query는 도입하지 않음)
 -   **이유**:
     -   **Zustand**: 미쿠의 전역 상태(감정, 현재 행동, 오버레이 위치 등)를 가볍고 직관적으로 관리.
-    -   **TanStack Query**: 백엔드(DB, 대화 로그) 데이터의 캐싱, 동기화, 비동기 처리를 효율적으로 담당.
--   **상태**: 확정
+    -   서버 통신은 WebSocket 하나(`useChatWebSocket`)라 REST 캐싱 라이브러리가 필요 없었다.
+-   **상태**: 확정 (TanStack Query 계획 폐기)
 
 ### 1.2. LLM Serving Engine
--   **결정**: **ExLlamaV2**
+-   **결정**: **llama.cpp (`llama-server`) + GGUF Q4_K_M** (초기 결정 ExLlamaV2에서 변경, 2026-07-12)
 -   **이유**:
-    -   RTX 5080의 성능을 극한으로 활용하여 최대 토큰 처리 속도 확보.
+    -   RTX 5080의 성능을 극한으로 활용하여 최대 토큰 처리 속도 확보 (실측 생성 ~90 tok/s, 로드 ~5초).
+    -   LoRA 병합본을 GGUF 하나로 배포 → Windows·Mac(Metal)·LM Studio에서 동일 모델 사용.
     -   남자가 칼을 뽑았으면 속도와 성능이 최우선.
--   **상태**: 확정
+-   **상태**: 확정 — 상세 `docs/ai/gguf_deployment.md`
 
 ### 1.3. TTS 모델
 -   **결정**: **GPT-SoVITS**
@@ -72,7 +73,7 @@
 ### 3.2. 하드웨어 모니터링 (Suggestion 2)
 -   **결정**: **우선 구현 (Core Feature)**
 -   **내용**: "미쿠가 컴퓨터 안에 살고 있다"는 컨셉을 위해, CPU/GPU 온도 및 상태를 모니터링하고 반응하는 기능을 우선순위로 개발.
--   **대사 예시**: "오빠, 5080이 너무 뜨거운데? 게임 좀 살살 해."
+-   **대사 예시**: "마스터, 5080이 너무 뜨거운데? 게임 좀 살살 해."
 
 ### 3.3. 미쿠 일기 (Suggestion 1)
 -   **결정**: **보류 (Backlog)**
@@ -123,9 +124,10 @@
 -   **요구사항**:
     -   3D 모델 데이터와 대화 내용을 계속 전송해야 하므로 단순한 구조로 설계
     -   WebSocket 메시지 형식 (JSON 기반)
--   **인증**:
+-   **인증** (계획, 미구현):
     -   **JWT** 사용 (토큰 기반 인증)
     -   WebSocket 연결 시 하드웨어 주소(MAC Address)로 인증 확인
+    -   현재는 Origin 허용 목록 검사만 한다 (`docs/backend/api.md` §0)
 
 ### 5.5. 프로세스 및 플로우
 -   **상태**: 구현 시작할 때 결정
@@ -170,7 +172,7 @@
 
 ### Phase 1: Core (v0.1)
 1.  기본 아키텍처 구축 (Frontend + Backend 연결)
-2.  LLM 서빙 (ExLlamaV2 + Gemma 4 12B)
+2.  LLM 서빙 (llama.cpp + Gemma 4 12B GGUF)
 3.  TTS/STT 파이프라인
 4.  3D 모델 렌더링 (기본)
 5.  하드웨어 모니터링 (Core Feature)

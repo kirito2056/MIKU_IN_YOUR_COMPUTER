@@ -9,12 +9,14 @@
 python scripts/dev_db.py                         # Postgres(pgvector) 기동
 cd backend
 $env:PYTHONIOENCODING="utf-8"
-python evals/run_eval.py --tag v5 --repeat 3     # 전체 시나리오 3회 반복
+python evals/run_eval.py --tag v6 --repeat 3     # 기본 서빙 모델(v6)로 전체 시나리오 3회 반복
 python evals/run_eval.py --only memory episode   # 일부만
-$env:LLAMA_GGUF_PATH="models/miku_gemma4_v6_Q4_K_M.gguf"; python evals/run_eval.py --tag v6 --repeat 3
+$env:LLAMA_GGUF_PATH="models/miku_gemma4_v5_Q4_K_M.gguf"; python evals/run_eval.py --tag v5 --repeat 3   # 다른 버전과 비교
 ```
 
-- llama-server(8080)·임베딩 서버(8091)가 떠 있으면 재사용, 없으면 자동 기동 후 종료
+- 모델은 `LLAMA_GGUF_PATH`(기본 `models/miku_gemma4_v6_Q4_K_M.gguf`)로 정해진다. `--tag`는 리포트 이름일 뿐이라 모델과 맞춰 적는다
+
+- llama-server(8080)·임베딩 서버(8091)가 떠 있으면 재사용, 없으면 자동 기동 후 종료 (이미 떠 있는 서버는 그 모델 그대로라 버전 비교 전에 내린다)
 - 결과: `backend/evals/results/<시각>_<tag>.json` (gitignore, 전체 대화 로그 + 회차별 지표 + `summary` 집계), 종료 코드 0 = 모든 회차 PASS
 - 기준으로 남길 결과는 `docs/changelog/evals/`로 복사하고 `docs/changelog/README.md` 추이 표에 기록
 - 평가용 유저(`device_id = eval-<run>-r<회차>-<시나리오>`)는 끝나면 삭제됨. 남겨서 들여다보려면 `--keep-data`

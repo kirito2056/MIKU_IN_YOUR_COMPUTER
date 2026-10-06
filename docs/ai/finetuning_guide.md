@@ -18,17 +18,9 @@ MIKU IN YOUR COMPUTER 프로젝트에서 Gemma 4 12B 모델을 미쿠의 성격�
 - CUDA 11.8 이상 (GPU 사용 시)
 - 필요한 라이브러리: `requirements.txt` 참고
 
-## 2. 초기 데이터셋 생성
+## 2. 학습 데이터
 
-성격 매트릭스 기반 초기 대화 데이터셋을 생성합니다.
-
-```bash
-cd backend
-python finetuning/create_dataset.py
-```
-
-이 스크립트는 성격 매트릭스 시드만 `finetuning/datasets/miku_matrix_seed_chat.json` 에 Chat 형식으로 덤프합니다.  
-**실제 파인튜닝은** 상황·감정별로 나뉜 `finetuning/datasets/miku_chat/` 아래 JSON을 사용합니다. 폴더 구조·추가 방법은 [miku_chat_dataset.md](./miku_chat_dataset.md)를 참고하세요.
+학습은 상황·감정별로 나뉜 `backend/finetuning/datasets/miku_chat/` 아래 JSON을 사용합니다. 폴더 구조·추가 방법은 [miku_chat_dataset.md](./miku_chat_dataset.md)를 참고하세요.
 
 ### 데이터셋 형식 (Chat 전용)
 
@@ -37,7 +29,7 @@ python finetuning/create_dataset.py
   {
     "messages": [
       {"role": "user", "content": "너는 누구야?"},
-      {"role": "assistant", "content": "나는 미쿠야. 오빠가 나를 만들었잖아..."}
+      {"role": "assistant", "content": "나는 미쿠야. 마스터가 나를 만들었잖아..."}
     ]
   }
 ]
@@ -50,62 +42,43 @@ python finetuning/create_dataset.py
 ### 3.1. 기본 실행
 
 ```bash
-cd backend/finetuning
-python train_lora.py \
-    --model_name google/gemma-4-12B-it \
-    --dataset_path datasets/miku_chat \
-    --output_dir outputs/miku_lora \
-    --num_epochs 3 \
-    --batch_size 4 \
-    --learning_rate 2e-4 \
-    --use_4bit
+cd backend
+python scripts/download_gemma4_12b.py   # 최초 1회, models/Gemma4_12B
+python finetuning/train_lora_gemma4.py
 ```
 
-**기본 설정:**
-- 모델: `google/gemma-4-12B-it` (12B 파라미터, Gemma 4 Unified)
-- 양자화: 4-bit (VRAM 약 7~8GB 사용, RTX 5080 16GB 권장)
+인자 없이 실행하면 v6 설정을 그대로 씁니다.
 
-**사용 가능한 Gemma 4 모델:**
-- `google/gemma-4-E2B-it`: E2B (엣지/테스트용, VRAM 5GB+)
-- `google/gemma-4-E4B-it`: E4B (VRAM 8GB+)
-- `google/gemma-4-12B-it`: 12B (기본, VRAM 16GB 4-bit)
+| 파라미터 | 기본값 |
+| :--- | :--- |
+| `--model_name` | `models/Gemma4_12B` (backend 기준) |
+| `--dataset_path` | `datasets/miku_chat` (`backend/finetuning` 기준) |
+| `--output_dir` | 비우면 `models/outputs/miku_gemma4_v<N+1>` 자동 증가 |
+| `--num_epochs` / `--batch_size` / `--grad_accum` | 2 / 1 / 8 |
+| `--learning_rate` | 2e-4 |
+| `--lora_r` / `--lora_alpha` | 32 / 64 |
+| `--max_seq_length` | 320 (넘는 샘플은 경고와 함께 제외) |
+| `--system_prompt_ratio` | 0.5 |
+| `--seed` | 42 |
+| 4-bit | 기본 켜짐, 끄려면 `--no_4bit` |
+| `--max_vram_gb` | 14.0 (0이면 미적용) |
 
-### 3.2. 주요 파라미터 설명
+### 3.2. GPU 메모리에 따른 설정
 
-- `--model_name`: 파인튜닝할 모델 (Gemma 4 모델명)
-- `--dataset_path`: 학습 데이터셋 경로
-- `--output_dir`: LoRA 어댑터 저장 경로
-- `--num_epochs`: 학습 에포크 수 (3-5 권장)
-- `--batch_size`: 배치 크기 (GPU 메모리에 따라 조정)
-- `--learning_rate`: 학습률 (2e-4 권장)
-- `--lora_r`: LoRA rank (16 권장, 높을수록 더 많은 파라미터 학습)
-- `--lora_alpha`: LoRA alpha (32 권장, 보통 r의 2배)
-- `--use_4bit`: 4-bit 양자화 사용 (VRAM 절약)
+- **RTX 5080 (16GB)**: 기본값 그대로 (batch 1 × grad_accum 8, 4-bit).
+- **RTX 3090 (24GB)**: `--batch_size 2 --grad_accum 4` 정도로 유효 배치를 유지한 채 속도를 올릴 수 있다. `--max_vram_gb`도 함께 올린다.
+- **CPU 모드**: 비권장 (매우 느림). `--no_4bit`.
 
-### 3.3. GPU 메모리에 따른 설정
+### 3.3. 테스트
 
-#### RTX 5080 (16GB)
 ```bash
-python train_lora.py \
-    --batch_size 4 \
-    --lora_r 16 \
-    --use_4bit
+python finetuning/test_model.py --mode test          # 고정 문장 성격 테스트
+python finetuning/test_model.py --mode chat          # 대화형
+python finetuning/test_model.py --lora_path models/outputs/miku_gemma4_v6 --mode chat
+python finetuning/test_model.py --no_lora --mode test
 ```
 
-#### RTX 3090 (24GB)
-```bash
-python train_lora.py \
-    --batch_size 8 \
-    --lora_r 32 \
-    --use_4bit
-```
-
-#### CPU 모드 (비권장, 매우 느림)
-```bash
-python train_lora.py \
-    --batch_size 1 \
-    --use_4bit false
-```
+`--lora_path` 기본값은 `models/outputs/miku_gemma4_v6`. 실서빙과 같은 조건 비교는 GGUF 변환 후 [regression_eval.md](./regression_eval.md)로 한다.
 
 ## 4. 데이터셋 확장
 
@@ -135,21 +108,7 @@ for conv in conversations:
 
 ### 4.2. 데이터셋 병합
 
-여러 데이터셋을 병합하여 사용할 수 있습니다.
-
-```python
-import json
-
-# 여러 데이터셋 로드
-datasets = []
-for path in ["dataset1.json", "dataset2.json", "dataset3.json"]:
-    with open(path, "r", encoding="utf-8") as f:
-        datasets.extend(json.load(f))
-
-# 병합하여 저장
-with open("merged_dataset.json", "w", encoding="utf-8") as f:
-    json.dump(datasets, f, ensure_ascii=False, indent=2)
-```
+`finetuning/merge_datasets.py`로 기존 샤드에 이어 붙이거나 한 파일로 합친다. 사용법은 [miku_chat_dataset.md](./miku_chat_dataset.md)의 "데이터 추가 방법".
 
 ## 5. 학습 모니터링
 
@@ -158,48 +117,19 @@ with open("merged_dataset.json", "w", encoding="utf-8") as f:
 - 학습 손실 (Loss)
 - 학습 진행 상황
 
-학습 로그는 `outputs/miku_lora` 디렉토리에 저장됩니다.
+체크포인트·LoRA 어댑터·`metadata.json`(학습 설정 기록)은 `backend/models/outputs/miku_gemma4_vN/`에 저장됩니다.
 
 ## 6. 파인튜닝된 모델 사용
 
-### 6.1. LoRA 어댑터 로드
-
-```python
-from transformers import AutoModelForCausalLM, AutoTokenizer
-from peft import PeftModel
-
-# 베이스 모델 로드 (4-bit 양자화)
-from transformers import BitsAndBytesConfig
-
-bnb_config = BitsAndBytesConfig(
-    load_in_4bit=True,
-    bnb_4bit_quant_type="nf4",
-    bnb_4bit_compute_dtype=torch.float16,
-)
-
-base_model = AutoModelForCausalLM.from_pretrained(
-    "google/gemma-4-12B-it",
-    quantization_config=bnb_config,
-    device_map="auto"
-)
-tokenizer = AutoTokenizer.from_pretrained("google/gemma-4-12B-it")
-
-# LoRA 어댑터 로드
-model = PeftModel.from_pretrained(base_model, "outputs/miku_lora")
-
-# 추론
-messages = [{"role": "user", "content": "안녕"}]
-input_text = tokenizer.apply_chat_template(messages, tokenize=False)
-inputs = tokenizer(input_text, return_tensors="pt").to(model.device)
-outputs = model.generate(**inputs, max_new_tokens=100)
-response = tokenizer.decode(outputs[0], skip_special_tokens=True)
-```
+- 실서빙은 LoRA를 병합·GGUF 변환해 llama-server로 띄운다 → [gguf_deployment.md](./gguf_deployment.md).
+- 병합: `python scripts/merge_lora.py --lora models/outputs/miku_gemma4_vN`
+- transformers로 직접 불러보는 코드는 `finetuning/test_model.py`의 `load_model_and_tokenizer`를 참고 (`AutoModelForMultimodalLM` + `AutoProcessor`, 4-bit).
 
 ## 7. 학습 전략
 
 ### 7.1. 초기 파인튜닝
 1. 성격 매트릭스 기반 초기 데이터셋(코어만)으로 첫 파인튜닝
-2. 3-5 에포크 학습
+2. 2 에포크 학습 (v6 기준)
 3. 기본 성격이 모델에 반영되었는지 확인
 
 ### 7.2. 점진적 학습은 하지 않음
@@ -231,7 +161,7 @@ python finetuning/train_lora_gemma4.py --max_vram_gb 14.0 --system_prompt_ratio 
 
 ### (2) 정체성 반례(adversarial) 데이터
 
-- `datasets/miku_chat/identity_relation/adversarial.json` (36건).
+- `datasets/miku_chat/identity_relation/adversarial.json` (60건) + 영어 이름 고정 `adversarial_en.json`, 압박 멀티턴 `pressure_multiturn.json`.
 - "너 Gemma야?/구글이 만들었지?/제미니야?/그냥 LLM이지?" 등 **오인 라벨을 부정**하고
   미쿠 정체성을 주장하는 예제. 영어 질문(`Are you Gemma?`)도 포함.
 - 호칭은 데이터 주류인 **'마스터'**로 통일.
@@ -242,7 +172,7 @@ python finetuning/train_lora_gemma4.py --max_vram_gb 14.0 --system_prompt_ratio 
 | :--- | :--- | :--- | :--- |
 | `--lora_r` | 16 | **32** | 정체성 덮어쓰기 힘 ↑ |
 | `--lora_alpha` | 32 | **64** | 보통 r의 2배 |
-| `--max_seq_length` | 512 | **256** | 데이터 최대 길이 178 → VRAM·속도 개선 (v5는 320, v6는 512 — 아래 (5) 참고) |
+| `--max_seq_length` | 512 | **320** | VRAM·속도 개선, 고정 패딩으로 OOM 방지 — 아래 (5) 참고 |
 
 > ⚠️ `embed_tokens`/`lm_head` 풀학습(`modules_to_save`)은 12B 대용량 vocab 때문에 VRAM
 > 폭증·시스템 freeze를 유발하므로 **사용하지 않는다**. r만 올리는 것이 안전하다.
@@ -256,7 +186,7 @@ python finetuning/train_lora_gemma4.py --max_vram_gb 14.0 --system_prompt_ratio 
 
 ### (5) 멀티턴 loss 마스킹 수정 + 동적 패딩 (2026-10-04, v6부터)
 
-- **버그**: `DataCollatorForCompletionOnlyLM`을 `instruction_template` 없이 쓰면 **마지막 `<|turn>model\n` 이후만** loss를 건다.
+- **버그**: completion-only collator(`completion_collator.py`)를 `instruction_template` 없이 쓰면 **마지막 응답 템플릿 이후만** loss를 건다.
   v1~v5의 multiturn 데이터는 대화마다 마지막 미쿠 답변 하나만 학습됐고, 중간 답변(압박 2~3턴째의 반말 유지, 장기대화 중반의 화제 따라가기 등)은 loss 0이었다.
 - **수정**: `instruction_template="<|turn>user\n"` 지정 → 사용자 턴 구간만 마스킹하고 **모든 미쿠 답변**에 loss. 디코딩으로 확인: 3턴 대화에서 학습 구간 1개 → 3개.
 - **샘플 길이 상한 320 토큰, 고정 패딩 유지** (v6에서 OOM 두 번 겪고 확정)
@@ -266,19 +196,19 @@ python finetuning/train_lora_gemma4.py --max_vram_gb 14.0 --system_prompt_ratio 
      할당 10.4GB인데 "예약됐지만 미사용" 1.73GB — 스텝마다 텐서 크기가 바뀌어 생긴 **단편화**로 판단. Windows는 `expandable_segments`를 지원하지 않음.
   3. v5와 같은 **고정 패딩(`padding="max_length"`) + `--max_seq_length 320`** 으로 학습 (모든 스텝 메모리 형태 동일).
   - 새 데이터도 **샘플당 320 토큰 이하**로 만들 것 (측정: 위 토큰 길이 스크립트 또는 `tokenizer.apply_chat_template` 후 토큰화).
-- 구 Gemma 3 스크립트 `train_lora.py`에도 같은 마스킹 문제가 남아 있음 (현재 미사용).
+- **응답 템플릿** (2026-10-05): 서빙(`enable_thinking=False`)은 모델 턴을 `<|turn>model\n<|channel>thought\n<channel|>`로 시작한다. 학습 텍스트도 같은 빈 thought 채널을 붙여 렌더링하고, collator의 `response_template`도 이 문자열을 쓴다 (`completion_collator.py`).
 
 ### (6) 학습 후
 
-새 LoRA 어댑터(`models/outputs/miku_gemma4_v3` 등)는 **②③④ GGUF 재변환**만 다시 수행하면
+새 LoRA 어댑터(`models/outputs/miku_gemma4_vN`)는 **②③④ GGUF 재변환**만 다시 수행하면
 배포 가능하다. 베이스 GGUF는 재사용한다 → [gguf_deployment.md](./gguf_deployment.md) 참고.
 
 ## 8. 문제 해결
 
 ### 8.1. Out of Memory (OOM)
-- 배치 크기 줄이기 (`--batch_size 2` 또는 `1`)
-- 4-bit 양자화 사용 (`--use_4bit`)
-- LoRA rank 줄이기 (`--lora_r 8`)
+- 기본값이 이미 batch 1 + 4-bit이다. `--max_seq_length`를 넘는 긴 샘플을 쪼개거나 줄이기
+- 화면·다른 앱이 쓰는 VRAM 확보 후 재시도, `--max_vram_gb` 확인
+- LoRA rank 줄이기 (`--lora_r 16`)
 
 ### 8.2. 학습이 너무 느림
 - GPU 사용 확인

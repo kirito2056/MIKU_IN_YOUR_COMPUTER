@@ -14,7 +14,7 @@ VRAM 효율성과 반응 속도를 최적화하기 위해 두 GPU의 역할을 �
 
 | GPU | 모델 | VRAM | 할당된 역할 (Roles) | 비고 |
 | :--- | :--- | :--- | :--- | :--- |
-| **GPU 0 (Main)** | **RTX 5080** | **16GB** | **Main Brain (LLM)** | GDDR7 초고속 메모리 활용. **ExLlamaV2** 기반 고속 추론. Main LLM 전용으로 VRAM 효율 극대화. |
+| **GPU 0 (Main)** | **RTX 5080** | **16GB** | **Main Brain (LLM)** | GDDR7 초고속 메모리 활용. **llama.cpp (`llama-server`)** 기반 고속 추론. Main LLM 전용으로 VRAM 효율 극대화. |
 | **GPU 1 (Sub)** | **RTX 3090** | **24GB** | **Vision AI**, **TTS** (GPT-SoVITS), **STT**, **3D Rendering** | 넉넉한 VRAM으로 Vision AI, 고품질 TTS 및 렌더링 전담. |
 
 ### 1.3. 하드웨어 확장 전략 (Future Expansion)
@@ -36,7 +36,7 @@ VRAM 효율성과 반응 속도를 최적화하기 위해 두 GPU의 역할을 �
 
 ### 2.1. Main Model (RTX 5080)
 *   **Target Model**: **Gemma 4 12B Unified** (Instruct tuned: `google/gemma-4-12B-it`).
-*   **Quantization**: **4-bit GGUF/EXL2**.
+*   **Quantization**: **4-bit GGUF (Q4_K_M)**.
     *   *이유*: 4-bit(약 7~8GB)로 RTX 5080 16GB에 여유 있게 상주 가능. 메모리 오프로드 없이 안정적 추론.
     *   *특징*: Gemma 4 12B는 encoder-free unified 아키텍처로 텍스트·이미지·오디오를 네이티브 처리. Vision AI는 RTX 3090에서 정량화 후 텍스트로 전달하여 GPU 0 부담을 최소화.
 *   **Context Window**: 8k ~ 32k 실사용 (최대 256K 지원). Vision AI를 RTX 3090으로 분리하여 컨텍스트 여유 확보.
@@ -55,9 +55,9 @@ VRAM 효율성과 반응 속도를 최적화하기 위해 두 GPU의 역할을 �
 
 | 계층 (Level) | 저장 매체 (Storage) | 데이터 형태 (Data Type) | 속도 | 역할 및 동작 방식 |
 | :--- | :--- | :--- | :--- | :--- |
-| **L1. 단기 기억**<br>(Short-term) | **RAM**<br>(System Memory) | Python List / Redis | 매우 빠름 | - 최근 대화 로그 (Recent 10~20 turns).<br>- 대화 시 **즉시 프롬프트에 포함**되어 VRAM으로 전송됨.<br>- 휘발성 (전원 꺼지면 사라짐). |
+| **L1. 단기 기억**<br>(Short-term) | **RAM**<br>(System Memory) | Python deque | 매우 빠름 | - 최근 대화 로그 (최근 10턴, 대화마다 독립).<br>- 대화 시 **즉시 프롬프트에 포함**되어 VRAM으로 전송됨.<br>- 휘발성 (전원 꺼지면 사라짐). |
 | **L2. 중기 기억**<br>(Mid-term) | **SSD (C:)**<br>(Vector DB) | **PostgreSQL + pgvector** | 빠름 | - 오늘 하루의 요약, 중요한 사실.<br>- **유사도 검색(RAG)**을 통해 관련 내용만 추출하여 L1으로 승격.<br>- 반영구적 저장. |
-| **L3. 장기 기억**<br>(Long-term) | **HDD (D:)**<br>(Memory Vault) | SQLite / JSONL / Backup | 느림 | - 과거 대화 아카이브, 사용자 프로필.<br>- **Batch Job**(수면 모드)으로 L2 데이터를 정리/압축하여 저장.<br>- 필요 시에만 검색. |
+| **L3. 장기 기억**<br>(Long-term) | **HDD (D:)**<br>(Memory Vault) | SQLite / JSONL / Backup (계획) | 느림 | - (미구현) 과거 대화 아카이브, 사용자 프로필.<br>- **Batch Job**(수면 모드)으로 L2 데이터를 정리/압축하여 저장.<br>- 필요 시에만 검색. |
 
 ### 3.2. 구동 프로세스 (Stateless Execution Loop)
 
@@ -103,5 +103,5 @@ VRAM 효율성과 반응 속도를 최적화하기 위해 두 GPU의 역할을 �
     3. 토큰 예산 배분: 단기 vs 장기 비중.
 *   **참고 선행 사례**: MemGPT/Letta, Generative Agents — 동일한 RAG + 요약 메모리 패턴.
 
-> 구현 시점: 정체성 파인튜닝 완료 후 프로토타입 착수 예정
-> (sqlite 기억 저장 + 임베딩 검색 + llama.cpp 프롬프트 조립 + 대화 루프).
+> 구현 완료 (2026-07-24 ~ 10-04): PostgreSQL + pgvector 기억 저장(사실·턴·에피소드 요약) + EmbeddingGemma 임베딩 검색
+> + llama.cpp 프롬프트 조립 + 대화 루프. 상세 `docs/ai/memory.md`. L3 Vault·수면 모드 Batch Job은 미구현.

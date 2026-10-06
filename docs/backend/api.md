@@ -1,6 +1,55 @@
 # API 명세 (API Specification)
 
-## 1. Authentication & Security
+## 0. 구현된 API (2026-10 기준)
+
+서버: `python main.py` → `http://127.0.0.1:8000`. 아래 §1~§5는 계획(미구현) 명세다.
+
+### 보안
+- 인증 헤더 없음. CORS·WebSocket 모두 **Origin 허용 목록**으로만 검사 (`ALLOWED_ORIGINS`, 비우면 `localhost/127.0.0.1:5173·8000`, `file://`, `null`).
+- 허용 목록에 없는 Origin의 WS 연결은 1008로 닫는다. Origin 헤더가 없으면 통과.
+
+### REST
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| GET | `/` | 서버 상태 (`model_loaded`, `tts_ready`, `platform`) |
+| GET | `/health` | 헬스체크 (`model_loaded`, `tts` 상태) |
+| POST | `/api/chat` | 텍스트 대화. Body `ChatRequest`: `message`(1~2000자), `max_new_tokens`(200), `temperature`(0.7), `top_p`(0.9), `use_vision`(true), `use_memory`(true) → `{response, model_loaded}`. REST는 공용 대화 하나를 쓴다 |
+| GET | `/api/tts/health` | GPT-SoVITS 설정·연결 상태 (`configured`, `api_reachable`, `ready`) |
+| POST | `/api/tts/synthesize` | `{text}` → 음성 스트림. 미설정 시 503 |
+| POST | `/api/vision/start` | 웹캠 분석(Eye1) 시작 |
+| POST | `/api/vision/stop` | 웹캠 분석 중지 |
+| GET | `/api/vision/cameras` | 사용 가능한 카메라 목록 |
+| GET | `/api/vision/preview` | 분석 프레임 MJPEG 스트림 |
+| GET | `/api/vision/state` | 최신 Eye1 분석 결과 |
+| GET | `/vision` | 비전 모니터 페이지 (`static/vision_monitor.html`) |
+
+### WebSocket `/ws/chat`
+연결마다 독립된 `Conversation`(L1 단기기억·세션)을 연다. 재연결하면 새 대화로 시작하며 이전 L1은 복원되지 않는다 (장기 기억은 DB에서 회상).
+
+클라이언트 → 서버
+| type | 필드 |
+|---|---|
+| `chat` | `message`, `stream`(true), `with_tts`, `use_vision`(true), `use_memory`(true), `max_new_tokens`, `temperature`, `top_p` |
+| `tts` | `text` |
+| `ping` | — |
+
+서버 → 클라이언트
+| type | 설명 |
+|---|---|
+| `stream_start` / `stream_chunk`(`text`) / `stream_end`(`message`) | 스트리밍 응답 |
+| `response`(`message`) | `stream: false`일 때 전체 응답 |
+| `audio_start`(`format: ogg`) / `audio_chunk` / `audio_end` | TTS 오디오 base64 청크 |
+| `tts_error`(`message`) | TTS 실패 |
+| `pong` | `ping` 응답 |
+| `error`(`message`) | 모델 미로드·빈 메시지·파라미터 오류·생성 실패 |
+
+재연결은 프론트엔드가 담당: 횟수 제한 없이 지수 백오프 1초 → 최대 30초 (`frontend/src/config.ts`, `useChatWebSocket.ts`).
+
+---
+
+> 이하 §1~§5는 계획 단계 명세이며 구현되지 않았다.
+
+## 1. Authentication & Security (계획)
 -   **Headers**:
     -   `X-MIKU-AUTH`: 사용자 정의 비밀키 (Pre-shared Key). 수시로 변경 가능.
     -   `X-DEVICE-ID`: 클라이언트 디바이스 식별자 (하드웨어 고유 주소, MAC Address or UUID).
@@ -10,7 +59,7 @@
     -   인증 토큰은 사용자가 직접 관리 (설정 파일 또는 환경 변수).
 -   **WebSocket 인증**: 연결 시 동일한 헤더로 인증, 연결 끊김 시 자동 재연결 (최대 10회, 5초 간격).
 
-## 2. Core Endpoints
+## 2. Core Endpoints (계획 — 실제 경로는 §0)
 
 ### Chat & Voice
 -   `POST /api/chat/text`: 텍스트 대화 요청.
@@ -28,19 +77,19 @@
     -   **Logic**: 클라이언트(Mac/Win)가 보고 있는 화면을 서버로 전송하여 분석.
 -   `POST /api/vision/ghost`: 유령(허공 얼굴 인식) 이벤트 트리거.
 
-## 3. System & Backup
+## 3. System & Backup (계획)
 -   `POST /api/system/shutdown`: 미쿠 재우기 (Server Shutdown).
 -   `GET /api/system/stats`: GPU(5080/3060) 로드율 및 메모리 상태.
 -   `POST /api/backup/drive`:
     -   **Action**: 현재 학습된 모델(LoRA)을 Google Drive로 즉시 백업.
     -   **Auth**: Server-side Google OAuth Credential 사용.
 
-## 4. Plugin & Extension
+## 4. Plugin & Extension (계획)
 -   `POST /api/plugin/install`: 플러그인 매니페스트 등록.
 -   `POST /api/plugin/event`: 플러그인에서 발생한 이벤트(예: 마크라프 채팅)를 미쿠에게 전달.
 -   `POST /api/plugin/composer/upload`: 콧노래(Humming) 오디오 업로드 -> 작곡 처리.
 
-## 4. Cinematic Triggers (Frontend Control)
+## 5. Cinematic Triggers (Frontend Control) (계획)
 -   `POST /api/action/play`: 특정 애니메이션(춤, 인사, 발차기) 강제 재생.
 -   `POST /api/action/emotion`: 표정 변경 (Joy, Sad, Angry).
 -   `POST /api/effect/confetti`: 폭죽 효과 실행.

@@ -8,7 +8,7 @@
 
 - **Phase 1 (Foundation)**: ~65% 진행 — 백엔드/프론트 실시간 파이프라인(WS 스트리밍 + TTS) 완성
 - **Phase 2 (Intelligence & Personality)**: ~65% 진행 — LoRA 파인튜닝 v6 + GGUF 배포 + 회귀 평가로 버전 비교
-- **Phase 3 (Body & Presence)**: ~75% 진행 — 3D/모션/립싱크/음성 재생 완성
+- **Phase 3 (Body & Presence)**: ~80% 진행 — 3D/모션/립싱크/음성 재생 + 웹캠 비전(Eye1) 완성
 - **Phase 4 (Memory & Context)**: ~85% 진행 — 사실 기억 + deep 모드 + 에피소드 기억(세션 요약) + 회귀 평가 하네스. 남은 것: 분석 지연 구조 개선, 회상 시 정황 덧붙이기
 
 ---
@@ -16,26 +16,27 @@
 ## 🏗️ 모듈별 상세 구현 현황
 
 ### 1. Backend Core (The Nervous System)
-- [x] **FastAPI 뼈대 구축**: `main.py`에 REST(`/api/chat`, `/api/tts/*`) 및 WebSocket(`/ws/chat`) 엔드포인트 구현 완료
+- [x] **FastAPI 뼈대 구축**: `main.py`에 REST(`/api/chat`, `/api/tts/*`, `/api/vision/*`, `/`, `/health`), 비전 모니터 페이지(`GET /vision`) 및 WebSocket(`/ws/chat`) 엔드포인트 구현 완료
 - [x] **LLM WebSocket 스트리밍**: 토큰 단위 `stream_chunk` 전송 + 완료 후 TTS 오디오 base64 청크 전송 파이프라인 완료 (2026-05-29)
-- [x] **CORS 및 기본 라우팅**: 프론트엔드 연동을 위한 설정 완료
+- [x] **CORS 및 기본 라우팅**: 허용 출처 목록(`ALLOWED_ORIGINS`, 기본 Vite·Electron)만 허용 + WS 연결 시 Origin 검증 + 클라이언트 끊김 시 스트림 취소 (2026-10-05)
+- [x] **이벤트 루프 블로킹 제거** (2026-10-05): 비전·TTS·기억 호출을 스레드로 분리
 - [ ] **에러 핸들링 및 로깅**: 기획서 수준의 체계적 로깅 아키텍처 미구현
 - [ ] **멀티프로세스 아키텍처**: AI 모델별(LLM, Vision, TTS) 프로세스 격리 미구현
 
 ### 2. LLM / 추론 엔진 (The Brain)
 - [x] **모델 확보**: Gemma 4 12B(`gemma4_unified`)로 전환 완료 (2026-06, Gemma 3에서 마이그레이션)
-- [x] **기본 추론**: `services/llm_service.py` — HuggingFace `transformers` + 4-bit 양자화 + 스트리밍(`TextIteratorStreamer`) 구현 완료
 - [x] **GGUF 배포 파이프라인**: 베이스→GGUF 변환, LoRA 병합(`llama-export-lora`), Q4_K_M 양자화(6.87GB)까지 확립. LM Studio(Windows)/Mac(Metal) 구동 확인 → `docs/ai/gguf_deployment.md`
-- [x] **런타임 모델 경로 정리**: transformers 백엔드 기본값을 베이스(`models/Gemma4_12B`) + LoRA v6(`models/outputs/miku_gemma4_v6`)로 통일 (2026-10-04 v4→v6) — 백엔드 기동 시 파인튜닝 모델 자동 로드 (env `LLM_MODEL_PATH`/`LORA_PATH`로 오버라이드, `LORA_PATH=""`면 베이스만)
+- [x] **transformers 서빙 백엔드 삭제** (2026-10-05): `services/llm_service.py`·`run_chat.py`·`LLM_BACKEND` 스위치 제거 → 서빙은 llama-server 한 경로. transformers는 파인튜닝·병합(`train_lora_gemma4.py`, `merge_lora.py`, `test_model.py`)에만 사용. 2026-10-06에 `.env.example`의 `LLM_BACKEND`/`LLM_MODEL_PATH`/`LORA_PATH`도 정리
 - [x] **구 Gemma 3 산출물 정리**: `Gemma_12B`(베이스), `miku_12B_merged`(병합본), `miku_lora_v1/v2`, 구 체크포인트 등 약 47GB 삭제 (2026-07-12). 현재 `models/`에는 Gemma4 베이스 + `outputs/miku_gemma4_v1~v6` + GGUF만 유지
-- [x] **추론 엔진 결정 → llama.cpp 전환 완료** (2026-07-12): `services/llamacpp_service.py` — llama-server(OpenAI 호환 API) 자동 기동 + SSE 스트리밍. 기본 백엔드가 GGUF 서빙 — 현재 v6 (env `LLM_BACKEND=transformers`로 폴백 가능). **로드 ~5초, 생성 평균 93 tok/s** (transformers 4-bit: 로드 수 분)
+- [x] **추론 엔진 결정 → llama.cpp 전환 완료** (2026-07-12): `services/llamacpp_service.py` — llama-server(OpenAI 호환 API) 자동 기동 + SSE 스트리밍. GGUF 서빙 — 현재 v6 (`LLAMA_GGUF_PATH`). **로드 ~5초, 생성 평균 93 tok/s** (당시 transformers 4-bit: 로드 수 분)
 - [x] **GGUF v4 재생성** (2026-07-12): 기존 Q4_K_M이 v2 어댑터 기반(프롬프트 없으면 Gemma 정체성 노출)이어서 v4로 ②③④ 재변환 → `miku_gemma4_v4_Q4_K_M.gguf`
-- [x] **torch 지연 import (맥 실행 대비)**: `LLM_BACKEND=transformers`일 때만 `llm_service`(torch/transformers)를 import → llamacpp 기본 경로는 torch 없이 기동. 맥 의존성은 `fastapi uvicorn websockets requests python-dotenv` + 기억 기능용 `psycopg2`
+- [x] **torch 없이 서빙 (맥 실행 대비)**: 서빙 경로는 torch/transformers를 import하지 않음. 맥 의존성은 `fastapi uvicorn websockets requests python-dotenv` + 기억 기능용 `psycopg2`
 
 ### 3. 모델 파인튜닝 (Personality)
-- [x] **데이터셋 구축 파이프라인**: 상황별 9카테고리 × (chat/multiturn/paraphrased), 합성·패러프레이즈·반복제한(`cap_repetition`)·자연화(`naturalize_chat_data`) 스크립트 완비
+- [x] **데이터셋 구축 파이프라인**: 상황별 9카테고리 × (chat/multiturn) + adversarial·압박·장기대화·기억 회상 샤드. 남은 도구는 반복제한(`cap_repetition`)·병합(`merge_datasets`)·기억 회상 데이터 생성(`generate_memory_recall_data`)·평가 누수 점검(`check_eval_leakage`). 합성·패러프레이즈·자연화 생성 스크립트와 `paraphrased.json`, Gemma 3용 `train_lora.py`는 2026-10-05 삭제 (데이터는 이미 샤드에 반영)
 - [x] **LoRA 학습 수행**: `train_lora_gemma4.py`(QLoRA)로 실제 학습 완료 — `models/outputs/miku_gemma4_v1`~`v4` 산출 (2026-06)
-- [x] **병합·양자화**: `merge_lora.py` Gemma4 지원 + GGUF 변환·Q4_K_M 양자화 완료
+- [x] **병합·양자화**: `merge_lora.py`(Gemma 4 전용, 2026-10-06 Gemma 3 분기 제거) + GGUF 변환·Q4_K_M 양자화 완료
+- [x] **학습·서빙 템플릿 일치** (2026-10-05): 학습 텍스트의 모델 턴을 서빙과 같은 빈 thought 채널 접두로 렌더링 + 회귀 평가 문장·사실이 학습 데이터에 섞이던 문제 제거(`check_eval_leakage.py`)
 - [x] **정체성 검증 (v4)**: 성격 테스트 통과 (2026-07-12) — 시스템 프롬프트 **없이도** 미쿠 정체성 유지, "너 Gemma야?/구글이 만들었지?/Are you Gemma?" 전부 부정하고 미쿠로 응답. adversarial 데이터는 v4 학습에 미포함이었으나 `system_prompt_ratio 0.5`만으로 목표 달성
 - [x] **v5 재학습**: adversarial + naturalize 데이터 반영 완료 → `miku_gemma4_v5_Q4_K_M.gguf`
 - [x] **v6 재학습** (2026-10-04): v6 반례 데이터 + 기억 회상 데이터 + **멀티턴 loss 마스킹 버그 수정**(v1~v5는 멀티턴 대화의 마지막 답변만 학습됨) → `miku_gemma4_v6_Q4_K_M.gguf` (**llamacpp 기본 서빙 모델**)
@@ -62,8 +63,8 @@
 - [x] **백엔드 실기동 검증** (2026-07-12): FastAPI + llama-server 조합으로 REST(`/api/chat` 0.2초) 및 WebSocket 스트리밍(첫 토큰 0.09초) end-to-end 확인, 시스템 프롬프트 유/무 모두 미쿠 정체성 유지
 
 ### 4. 음성 합성 (The Voice - GPT-SoVITS)
-- [x] **엔진 테스트**: `scripts/test_tts_stream.py` 작성 및 WebUI를 통한 동작 확인 완료
-- [x] **Backend 연동**: `services/tts_service.py` — LLM 응답 → TTS 합성 → WebSocket base64 청크 스트리밍 완료 (2026-05-29)
+- [x] **엔진 테스트**: `backend/scripts/test_tts_stream.py` 작성 및 WebUI를 통한 동작 확인 완료
+- [x] **Backend 연동**: `services/tts_service.py` — LLM 응답 → TTS 합성 → WebSocket base64 청크 스트리밍 완료 (2026-05-29). 참조 음원 경로는 프로젝트 기준 상대경로로 해석 (2026-10-05)
 - [ ] **감정 모델링**: 텍스트 컨텍스트에 따른 음성 톤/감정 동적 변화 로직 미구현
 
 ### 5. Frontend (The Body)
@@ -71,22 +72,26 @@
 - [x] **3D 렌더링**: Three.js (@react-three/fiber, @pixiv/three-vrm) 기반 VRM 로딩, VRMA 모션 1~7 랜덤 재생 + Crossfade, 숨쉬기/눈 깜빡임/마우스 트래킹 완료
 - [x] **대화형 UI + WebSocket 연동**: `ChatPanel` + `useChatWebSocket` — 스트리밍 채팅 표시 완료 (2026-05-29)
 - [x] **오디오 재생 + 립싱크**: TTS 오디오 재생(`playAudio.ts`) + 립싱크/말하기 모션 연동(`lipSync.ts`) 완료 (2026-05-29)
+- [x] **Electron 44·three-vrm 3.5 업그레이드 + 안정화** (2026-10-05): 창이 클릭을 가로채던 문제, 외부 탐색·새 창 열림 차단, 응답 대기 무한·말하는 중 중복 전송, 모션 액션 누적 수정
 - [ ] **Spatial Audio**: Web Audio API PannerNode 기반 공간 음향 미구현
 
 ### 6. Memory & Database
-- [x] **스키마 초안**: PostgreSQL 17 + pgvector 스키마(`db/schema/001`~`011`) + `apply_schema.py` 작성 완료 (2026-05-30)
+- [x] **스키마**: PostgreSQL 17 + pgvector 스키마(`db/schema/001`~`014`) + `apply_schema.py`(체크섬 기반 마이그레이션) — 2026-10-05 `014_drop_unused.sql`로 미사용 테이블 7개 삭제, 남은 테이블은 `users`·`chat_sessions`·`conversation_turns`·`conversation_summaries`·`knowledge_facts`
 - [x] **로컬 DB 실행 환경**: `docker-compose.yml` + `scripts/dev_db.py` 구성 완료
 - [x] **RAG 기억 시스템** (2026-07-24): `services/memory_service.py` — L1 단기기억(최근 10턴) + pgvector 사실 기억(`knowledge_facts` 유사도 검색, 임계값 0.25) + 환각 가드(정직성 라인 + '기억 없음' 질문 에코 마커 + 근거 없는 추출 사실 폐기). 충돌 사실은 같은 subject+predicate upsert로 비활성화
 - [x] **임베딩 서비스**: `services/embedding_service.py` — EmbeddingGemma-300M Q8_0 GGUF(768d), llama-server `--embedding` 포트 8091 자동 기동
 - [x] **채팅 deep 모드** (2026-07-25): 상황 분석 2-pass(숨은 감정·반응 방향 JSON) → 기억과 함께 시스템 프롬프트에 주입. REST/WS 라우터 통합(`use_memory`, 기본 켜짐, 실패 시 기존 방식 폴백)
 - [x] **E2E 검증** (2026-07-26): 재시작 후 사실 회상(직접·간접)·환각 가드·숨은 감정 반영 통과 — 미해결 이슈 4건(예정 이벤트 저장 누락, 분석 JSON 잘림, 2-pass 지연, heard_on 무시)은 §3 참조
 - [x] **에피소드 기억** (2026-10-04): 10턴마다·대화 종료 시 세션 요약 → `conversation_summaries`, 요약 + 요약 없는 세션의 마스터 발화를 벡터 검색해 `[예전 대화에서 …]` 블록으로 주입 → 회귀 평가 episode v6 3/3
-- [x] **대화 상태 분리** (2026-10-04): L1·세션을 `Conversation`으로 분리 — WS 연결마다 독립 대화, REST는 공용 대화
+- [x] **대화 상태 분리** (2026-10-04): L1·세션을 `Conversation`으로 분리 — WS 연결마다 독립 대화, REST는 공용 대화. 2026-10-06에 `prepare`로 대체된 `build_messages`/`analyze`/`build_system_prompt` 제거
+- [x] **종료·트랜잭션 경합 수정** (2026-10-05): 기억 서비스 종료 순서·DB 트랜잭션 경합 + 필터 걸린 회상 결과 부족 문제
 - [x] **값이 여러 개인 사실** (2026-10-04): 추출 시 `replace`/`add` 구분 (최애 교체와 "~도 좋아해" 추가 공존)
 
 ### 7. Vision / Hardware (The Eyes)
-- [ ] **카메라 연동**: OpenCV 기반 사용자 얼굴/모션 트래킹 미구현
-- [ ] **멀티모달 이해**: Gemma 4 Vision 연동 미구현
+- [x] **웹캠 비전 (Eye1)** (2026-07-20): `services/vision_service.py` — OpenCV 직접 캡처 + MediaPipe Tasks(CPU) FaceLandmarker(표정·머리 pitch)/GestureRecognizer/PoseLandmarker(자세) + 조도·모션·얼굴 등장/이탈 이벤트 → `docs/ai/vision.md` §3.4
+    - API: `POST /api/vision/start|stop`, `GET /api/vision/cameras|preview(MJPEG)|state`, 모니터 페이지 `GET /vision`. `VISION_AUTOSTART`·`VISION_CAMERA_INDEX`·`VISION_FPS`(기본 15)·`VISION_MODEL_DIR`
+    - 채팅 연동: 실행 중이면 `[시각] 웹캠: …` 요약을 유저 메시지 앞에 삽입 (기억 검색 쿼리에는 미포함)
+- [ ] **멀티모달 이해**: Gemma 4 Vision(이미지 직접 입력)·화면 인식(Eye2) 미구현
 
 ---
 
@@ -99,12 +104,14 @@
 5. ~~**파인튜닝 모델 런타임 연동**~~ ✅ 완료 (2026-07-12)
    - 경로 통일 + llama.cpp(GGUF v4) 서빙 전환 + REST/WS 실기동 검증까지 완료
    - 실행: `llama.cpp/release-cuda/llama-server.exe`는 백엔드가 자동 기동 (`python main.py`만 실행하면 됨)
-6. **정체성 강화 재학습 (v5)**
-   - adversarial·naturalize 데이터 반영 → 시스템 프롬프트 없이도 미쿠 정체성 유지
-   - 재변환은 `docs/ai/gguf_deployment.md` §7 (②③④만 재실행)
-7. ~~**기억 시스템 (Phase 4 착수)**~~ ✅ 완료 (2026-07-24~26)
-   - Docker DB + pgvector 사실 기억 + deep 모드 + E2E 검증까지 완료 (남은 것: §6 에피소드 기억·세션 요약, §3 미해결 이슈 4건)
-8. **감정 모델링**
+6. ~~**정체성 강화 재학습 (v5 → v6)**~~ ✅ 완료 (v5 2026-07-21, v6 2026-10-04 — 현역 서빙)
+7. ~~**기억 시스템 (Phase 4)**~~ ✅ 완료 (2026-07-24~10-04)
+   - 사실 기억 + deep 모드 + 에피소드 기억 + 회귀 평가 하네스까지 완료
+8. ~~**웹캠 비전 (Eye1)**~~ ✅ 완료 (2026-07-20)
+9. **상황 분석 지연 구조 개선** — 2-pass 분석이 ~1.9초 노출. 분석을 응답 뒤로 미루거나 이전 턴 분석 재사용 등 구조 변경 필요
+10. **회상 정황 덧붙이기 억제** — 기억 밖 정황("어제도 한참 고민했잖아")을 잡는 채점 + 반례 데이터 (v7 후보)
+11. **감정 모델링**
    - LLM 응답의 감정 태그 → TTS 톤/모션 매핑
+12. **에러 핸들링·로깅 체계** — §1 미구현 항목
 
-*Last Updated: 2026-10-04*
+*Last Updated: 2026-10-06*

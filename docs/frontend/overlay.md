@@ -14,7 +14,7 @@
 
 ## 3. 렌더링 최적화
 -   **Language**: TypeScript (Type Safety & Autocomplete).
--   **Library**: React Three Fiber (R3F), Drei.
+-   **Library**: React Three Fiber (R3F), `@pixiv/three-vrm` (Drei는 쓰지 않음).
 -   **Performance**:
     -   프레임 제한 (평소 30fps, 상호작용 시 60fps+).
     -   GPU 리소스가 게임에 우선 할당되도록 `Low Priority` 모드 지원.

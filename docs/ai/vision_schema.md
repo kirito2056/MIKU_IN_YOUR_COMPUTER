@@ -4,6 +4,9 @@
 
 Vision 시스템은 두 개의 입력 소스(Eye1: Webcam, Eye2: Screen)로부터 구조화된 데이터를 생성하고, 이를 자연어로 변환하여 LLM에 전달합니다.
 
+- **Eye1**: 구현됨 — `backend/schemas/vision.py`(Pydantic), `backend/services/vision_service.py`(MediaPipe). 이 문서의 Eye1 정의는 코드와 같게 유지한다.
+- **Eye2**: 미구현 명세 (아래 Eye2·통합 Context 부분은 설계안).
+
 ## 2. 기본 스키마 구조
 
 ### 2.1. Eye1 (Webcam) 스키마
@@ -35,13 +38,6 @@ Vision 시스템은 두 개의 입력 소스(Eye1: Webcam, Eye2: Screen)로부�
         "type": "none" | "wave" | "nod" | "shake_head" | "screen_cover" | "thumbs_up" | "point",
         "confidence": float,              # 제스처 인식 신뢰도 (0.0~1.0)
         "hand_count": int,                # 감지된 손 개수 (0~2)
-        "hand_positions": List[Dict],     # 손 위치 정보
-        # [
-        #   {
-        #     "bbox": [x, y, width, height],
-        #     "landmarks": List[List[float]]  # 손 랜드마크 좌표 (21개 포인트)
-        #   }
-        # ]
     },
     
     # 자세 분석
@@ -57,7 +53,7 @@ Vision 시스템은 두 개의 입력 소스(Eye1: Webcam, Eye2: Screen)로부�
         "light": "bright" | "normal" | "dark" | "very_dark",  # 밝기 레벨
         "light_level": float,             # 밝기 수치 (0.0~1.0)
         "motion": bool,                   # 움직임 감지 여부
-        "background_change": bool         # 배경 변화 감지 (침입자 등)
+        "background_change": bool         # 배경 변화 감지 (침입자 등, 미구현 — 항상 False)
     },
     
     # 특수 이벤트
@@ -73,7 +69,7 @@ Vision 시스템은 두 개의 입력 소스(Eye1: Webcam, Eye2: Screen)로부�
 }
 ```
 
-### 2.2. Eye2 (Screen) 스키마
+### 2.2. Eye2 (Screen) 스키마 (미구현)
 
 ```python
 {
@@ -130,7 +126,7 @@ Vision 시스템은 두 개의 입력 소스(Eye1: Webcam, Eye2: Screen)로부�
 }
 ```
 
-### 2.3. 통합 Vision Context (LLM에 전달할 최종 형태)
+### 2.3. 통합 Vision Context (Eye2 추가 시 목표 형태)
 
 ```python
 {
@@ -145,7 +141,8 @@ Vision 시스템은 두 개의 입력 소스(Eye1: Webcam, Eye2: Screen)로부�
 
 ## 3. Pydantic 모델 정의
 
-실제 구현 시 사용할 Pydantic 모델:
+Eye1 모델은 `backend/schemas/vision.py`와 같다. `SceneInfo` 이하 Eye2·`VisionContext` 모델은 미구현 설계안이다.
+코드에는 API 응답용 `CameraProbe`·`VisionRunStatus`·`VisionCamerasResponse`·`VisionStateResponse`(`running`, `error`, `context_text`, `eye1`)도 있다.
 
 ```python
 from pydantic import BaseModel, Field
@@ -164,15 +161,10 @@ class FacesInfo(BaseModel):
     confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
     expressions: List[FaceExpression] = []
 
-class HandPosition(BaseModel):
-    bbox: List[float]
-    landmarks: List[List[float]]
-
 class GestureInfo(BaseModel):
     type: Literal["none", "wave", "nod", "shake_head", "screen_cover", "thumbs_up", "point"]
     confidence: float = Field(ge=0.0, le=1.0)
     hand_count: int = Field(ge=0, le=2)
-    hand_positions: List[HandPosition] = []
 
 class PostureInfo(BaseModel):
     type: Literal["normal", "forward_head", "slouching", "leaning_left", "leaning_right"]
@@ -184,7 +176,7 @@ class EnvironmentInfo(BaseModel):
     light: Literal["bright", "normal", "dark", "very_dark"]
     light_level: float = Field(ge=0.0, le=1.0)
     motion: bool
-    background_change: bool
+    background_change: bool = False
 
 class EventsInfo(BaseModel):
     ghost: bool = False
@@ -256,7 +248,7 @@ class VisionContext(BaseModel):
 
 ## 4. 자연어 요약 생성 규칙
 
-### 4.1. Eye1 요약 생성
+### 4.1. Eye1 요약 생성 (`schemas/vision.py`의 `generate_eye1_summary`)
 
 ```python
 def generate_eye1_summary(eye1: Eye1Schema) -> str:
@@ -270,6 +262,17 @@ def generate_eye1_summary(eye1: Eye1Schema) -> str:
             parts.append(f"낯선 사람 {eye1.faces.count}명")
         else:
             parts.append(f"얼굴 {eye1.faces.count}개 감지")
+        expr_map = {
+            "happy": "밝은 표정",
+            "sad": "우울한 표정",
+            "angry": "찌푸린 표정",
+            "surprised": "놀란 표정",
+            "tired": "피곤한 표정"
+        }
+        if eye1.faces.expressions:
+            label = expr_map.get(eye1.faces.expressions[0].type)
+            if label:
+                parts.append(label)
     else:
         parts.append("얼굴 없음")
     
@@ -304,11 +307,15 @@ def generate_eye1_summary(eye1: Eye1Schema) -> str:
         parts.append("유령 감지")
     if eye1.events.multiple_faces:
         parts.append("여러 얼굴 감지")
+    if eye1.events.face_appeared:
+        parts.append("방금 자리로 돌아옴")
+    if eye1.events.face_disappeared:
+        parts.append("방금 자리를 비움")
     
     return ", ".join(parts) if parts else "정상 상태"
 ```
 
-### 4.2. Eye2 요약 생성
+### 4.2. Eye2 요약 생성 (미구현)
 
 ```python
 def generate_eye2_summary(eye2: Eye2Schema) -> str:
@@ -348,6 +355,8 @@ def generate_eye2_summary(eye2: Eye2Schema) -> str:
 
 ### 4.3. 최종 Context Text 생성
 
+현재(Eye1만)는 `VisionService.get_context_text()`가 `[시각] 웹캠: {summary}.`를 만들고(상태가 5초 넘게 묵었으면 `None`), 채팅 라우터가 유저 메시지 앞에 `현재 시각 맥락: ...`으로 붙인다. Eye2가 추가되면 아래 형태로 확장한다.
+
 ```python
 def generate_context_text(eye1: Eye1Schema, eye2: Eye2Schema) -> str:
     eye1_summary = generate_eye1_summary(eye1)
@@ -372,7 +381,7 @@ def create_dummy_eye1() -> Eye1Schema:
             confidence=0.95,
             expressions=[FaceExpression(type="neutral", confidence=0.8, bbox=[0.3, 0.2, 0.4, 0.5])]
         ),
-        gesture=GestureInfo(type="none", confidence=0.0, hand_count=0, hand_positions=[]),
+        gesture=GestureInfo(type="none", confidence=0.0, hand_count=0),
         posture=PostureInfo(type="normal", confidence=0.9),
         environment=EnvironmentInfo(light="normal", light_level=0.7, motion=False, background_change=False),
         events=EventsInfo(),
@@ -394,6 +403,8 @@ def create_dummy_eye2() -> Eye2Schema:
 
 ## 6. LLM 프롬프트 삽입 예시
 
+실제로는 `routers/chat.py`의 `_with_vision_context`가 유저 메시지 앞에 `현재 시각 맥락: {context_text}`를 붙이고, 시스템 프롬프트는 기억 파이프라인이 만든다. 아래는 개념 예시.
+
 ```python
 def build_messages_with_vision(user_message: str, vision_context: VisionContext) -> List[Dict[str, str]]:
     """Vision 컨텍스트를 포함한 메시지 리스트 생성"""
@@ -412,6 +423,6 @@ def build_messages_with_vision(user_message: str, vision_context: VisionContext)
 
 ## 7. 확장 가능성
 
-- **Phase 2**: 실제 YOLO/OpenCV로 얼굴, 제스처, 자세 감지
+- **Phase 2**: ✅ MediaPipe(+OpenCV 캡처)로 얼굴·표정, 제스처, 자세, 조도·모션 감지 (2026-07-20)
 - **Phase 3**: 소형 VLM으로 화면 요약 자동 생성
 - **추후**: 프라이버시 필터 (블러, Blind 제스처 처리)

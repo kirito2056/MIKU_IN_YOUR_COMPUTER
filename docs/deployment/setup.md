@@ -2,14 +2,15 @@
 
 ## 1. 시스템 요구사항 (Prerequisites)
 ### Software
--   **OS**: Windows 11 (23H2 이상 권장).
+-   **OS**: Windows 11 (23H2 이상 권장). 맥은 llama.cpp(Metal)로 채팅 경로만 구동 확인.
 -   **Python**: 3.10 ~ 3.12.
--   **Node.js**: v20 LTS 이상.
--   **CUDA**: Toolkit 12.1+ (for PyTorch & Flash Attention).
+-   **Node.js**: 24.14.0.
+-   **Docker Desktop**: PostgreSQL 17 + pgvector 컨테이너용 (네이티브 설치도 가능, `backend/db/README.md` 참고).
+-   **llama.cpp CUDA 바이너리**: `llama.cpp/release-cuda/llama-server.exe` (없으면 PATH의 `llama-server`) → `docs/ai/gguf_deployment.md` §2.3
 -   **FFmpeg**: 필수 (오디오 처리).
 
 ### Hardware Check
--   **GPU VRAM**: 최소 8GB (Qwen), 권장 16GB+ (Gemma 4 12B 4bit).
+-   **GPU VRAM**: 16GB 권장 (Gemma 4 12B Q4_K_M 6.87GB + 임베딩 서버). 파인튜닝(QLoRA)도 RTX 5080 16GB 기준.
 -   **Storage**: 여유 공간 100GB+ (모델 가중치 및 DB).
 
 ## 2. 설치 가이드 (Installation)
@@ -21,48 +22,61 @@ cd miku-in-your-computer
 ```
 
 ### B. Backend Setup
-```bash
-cd backend
+```powershell
 python -m venv venv
 ./venv/Scripts/activate
-pip install -r requirements.txt
-# PyTorch with CUDA (반드시 별도 설치 확인)
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# torch: RTX 5080(sm_120)은 cu128 빌드 필요 (파인튜닝용, 서빙에는 불필요)
+pip install torch==2.10.0+cu128 torchvision==0.25.0+cu128 torchaudio==2.10.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+pip install -r backend/requirements.txt
+copy backend\.env.example backend\.env
 ```
+
+- 서빙만 할 때(맥 등)는 `fastapi uvicorn websockets requests python-dotenv psycopg2-binary`만 있으면 된다.
 
 ### C. Frontend Setup
 ```bash
 cd frontend
-npm install
-# Electron 빌드 도구 설치
-npm run postinstall
+npm install --legacy-peer-deps
 ```
 
 ### D. Database Init
--   PostgreSQL 17+ 설치 및 서비스 시작 (증분백업 지원).
--   `pgvector` 익스텐션 활성화: `CREATE EXTENSION vector;`
--   `.env` 파일에 DB 접속 정보 설정.
+```bash
+python scripts/dev_db.py           # docker compose up -d postgres → healthcheck 대기 → backend/.env 생성(없을 때) → 스키마 적용
+python scripts/dev_db.py --reset   # DB volume 초기화 후 재생성
+```
+
+-   수동으로 하려면 `docker compose up -d postgres` 후 `cd backend && python db/apply_schema.py`.
+-   호스트 포트는 기본 5433 (루트 `.env`의 `POSTGRES_HOST_PORT`), `backend/.env`의 `DATABASE_URL`과 맞춘다.
 
 ## 3. 모델 설정 (Model Setup)
 
-### 3.1. 모델 다운로드 및 파인튜닝
--   **프로세스**: 
-    1.  기본 모델 다운로드: `cd backend && python scripts/download_gemma4_12b.py` (Gemma 4 12B → `models/Gemma4_12B`)
-    2.  GPT-SoVITS 등 기타 모델 수동 다운로드
-    3.  파인튜닝 수행 (별도 프로세스)
-    4.  파인튜닝 완료된 모델 경로 지정
--   **저장 위치**: `D:/MIKU_DATA/models/`
+### 3.1. 모델 배치
+모든 경로는 `backend/` 기준이며 `backend/.env`로 바꿀 수 있다.
+
+| 모델 | 기본 경로 | 확보 방법 |
+| :--- | :--- | :--- |
+| 미쿠 LLM (GGUF) | `models/miku_gemma4_v6_Q4_K_M.gguf` (`LLAMA_GGUF_PATH`) | 학습·변환 → `docs/ai/gguf_deployment.md` |
+| 임베딩 | `models/embeddinggemma/embeddinggemma-300M-Q8_0.gguf` (`EMBED_GGUF_PATH`) | 수동 다운로드 |
+| MediaPipe (비전) | `models/mediapipe/*.task` (`VISION_MODEL_DIR`) | `python scripts/download_vision_models.py` |
+| GPT-SoVITS | `models/GPT-SoVITS-v3/` | 수동 다운로드, API는 별도 실행 (`TTS_API_URL`) |
+| Gemma 4 12B 베이스 (학습용) | `models/Gemma4_12B` | `python scripts/download_gemma4_12b.py` |
+
 -   **버전 관리**: Google Drive에 별도 저장 (모델 + 성격 메타데이터 압축)
 
 ### 3.2. 첫 실행
--   **초기 설정**: 파인튜닝된 모델 경로를 설정 파일에 지정
 -   **첫 만남**: 프로젝트 개요(`docs/planning/01_project_overview.md`)의 "첫 만남" 시나리오 실행
 
 ## 4. 실행 (Running)
--   **Dev Mode**: `npm run dev` (Frontend & Backend 동시 실행).
--   **Prod Build**: `npm run dist` (Electron 인스톨러 생성).
+```powershell
+cd backend; python main.py        # llama-server(8080)·임베딩 서버(8091) 자동 기동, API는 8000
+cd frontend; npm run dev          # Vite
+cd frontend; npm run electron:start
+```
 
-## 5. Docker (Optional)
--   **필수 여부**: 필수는 아니지만 개발 환경 통일을 위해 권장
--   **사용 시**: `docker-compose.yml` 참고
--   **Windows 직접 실행**: Docker 없이도 로컬에서 직접 실행 가능
+-   `electron:start`는 `dist/electron/main.js`를 실행하므로 처음이거나 `electron/*.ts`를 고쳤으면 `npx tsc -p electron`으로 먼저 컴파일한다.
+
+-   **Prod Build**: `npm run build` (프론트 + Electron 메인 프로세스 빌드). 인스톨러 패키징은 아직 없음.
+
+## 5. Docker
+-   `docker-compose.yml`은 **PostgreSQL(pgvector)만** 띄운다. 백엔드·llama-server는 로컬에서 직접 실행.
+-   `backend/Dockerfile`은 있지만 GPU·llama-server 구성이 없어 현재 실행 경로에는 쓰지 않는다.

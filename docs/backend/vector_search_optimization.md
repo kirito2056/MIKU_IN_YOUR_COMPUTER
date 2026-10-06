@@ -10,6 +10,23 @@
 
 ---
 
+## 현재 구현값 (2026-10, `backend/services/memory_service.py`)
+
+| 항목 | 값 |
+|---|---|
+| 임베딩 | EmbeddingGemma-300M Q8_0 (768d, llama-server `--embedding`) |
+| 테이블 | `knowledge_facts`(사실), `conversation_summaries`(에피소드 요약), `conversation_turns`(턴), 시간 컬럼 `created_at` |
+| 인덱스 | HNSW `vector_cosine_ops`, `m = 16`, `ef_construction = 64` (턴·사실은 partial: user 턴 / 활성 사실) |
+| 검색 설정 | `SET LOCAL hnsw.iterative_scan = relaxed_order`, `hnsw.ef_search = 100` |
+| 유사도 임계값 | 사실 0.25 / 요약 0.30 / 턴 0.40 |
+| Top-K | 사실 6 (상황 분석용 3) / 에피소드 3 |
+| L1 | 프로세스 메모리 deque, 최근 10턴 |
+| DB 드라이버 | `psycopg2` (동기, `asyncio.to_thread`로 호출) |
+
+아래 본문의 IVFFlat·0.7 임계값·`conversations` 테이블·`asyncpg` 예시는 초기 설계안이며, 현재 구현은 위 표를 따른다.
+
+---
+
 ## 2. pgvector 인덱스 전략
 
 ### 2.1. 인덱스 타입 선택
@@ -71,25 +88,15 @@ WITH (lists = 100);
 
 ### 2.3. 권장 설정 (MIKU 프로젝트)
 
-**초기 단계 (데이터 < 1만 건)**:
+처음부터 HNSW를 쓴다 (데이터가 적어 IVFFlat의 인덱스 생성 속도 이점이 없음). `backend/db/schema/010_indexes.sql`, `012_recall_indexes.sql`:
 ```sql
--- IVFFlat 사용 (빠른 인덱스 생성)
-CREATE INDEX conversations_embedding_idx 
-ON conversations 
-USING ivfflat (embedding vector_cosine_ops)
-WITH (lists = 100);
+CREATE INDEX IF NOT EXISTS conversation_turns_user_embedding_hnsw_idx
+    ON conversation_turns
+    USING hnsw (embedding vector_cosine_ops)
+    WITH (m = 16, ef_construction = 64)
+    WHERE speaker = 'user' AND embedding IS NOT NULL;
 ```
-
-**안정화 단계 (데이터 > 1만 건)**:
-```sql
--- HNSW로 전환 (고성능 검색)
-DROP INDEX conversations_embedding_idx;
-
-CREATE INDEX conversations_embedding_idx 
-ON conversations 
-USING hnsw (embedding vector_cosine_ops)
-WITH (m = 16, ef_construction = 64);
-```
+`knowledge_facts`(활성 사실)·`conversation_summaries`도 같은 파라미터.
 
 ---
 
@@ -104,7 +111,7 @@ pgvector는 두 가지 거리 함수를 제공합니다:
 | **Cosine Similarity** | `1 - (A·B) / (||A|| × ||B||)` | 벡터 크기 무시, 방향만 고려 | **텍스트 임베딩 (권장)** |
 | **L2 Distance** | `||A - B||²` | 절대 거리 측정 | 이미지 임베딩 |
 
-**MIKU 프로젝트**: Gemma 4 텍스트 임베딩 사용 → **Cosine Similarity 권장**
+**MIKU 프로젝트**: EmbeddingGemma-300M 텍스트 임베딩 → **Cosine Similarity** (`vector_cosine_ops`, `<=>`)
 
 ### 3.2. 검색 임계값 설정
 
@@ -112,7 +119,7 @@ pgvector는 두 가지 거리 함수를 제공합니다:
 관련 기억으로 판단할 최소 유사도 값:
 
 ```python
-# 권장 임계값
+# 일반적인 권장 임계값 (MIKU 실제값은 상단 표: 사실 0.25 / 요약 0.30 / 턴 0.40)
 SIMILARITY_THRESHOLD = 0.7  # Cosine Similarity 기준 (0.0 ~ 1.0)
 ```
 
@@ -125,7 +132,7 @@ SIMILARITY_THRESHOLD = 0.7  # Cosine Similarity 기준 (0.0 ~ 1.0)
 검색할 최대 결과 수:
 
 ```python
-# 메모리 계층별 권장값
+# 메모리 계층별 권장값 (MIKU 실제값: 사실 6 / 에피소드 3)
 L2_SEARCH_LIMIT = 10   # 중기 기억: 최근 며칠간의 관련 기억
 L3_SEARCH_LIMIT = 5    # 장기 기억: 과거의 핵심 기억만
 ```
@@ -329,17 +336,17 @@ WHERE tablename = 'conversations';
 
 ### 5.1. L1 (RAM) - 단기 기억
 - **검색 방식**: 벡터 검색 불필요 (최근 대화는 직접 접근)
-- **데이터 구조**: Python List 또는 Redis
+- **데이터 구조**: Python deque (`Conversation._l1`, 최근 10턴)
 - **검색 시간**: O(1) - 인덱스 기반 직접 접근
 
 ### 5.2. L2 (SSD) - 중기 기억
 - **검색 방식**: PostgreSQL + pgvector (HNSW 인덱스)
 - **검색 범위**: 최근 7일 ~ 30일 데이터
-- **검색 개수**: Top 10
-- **유사도 임계값**: 0.7
+- **검색 개수**: Top 10 (현재 구현: 사실 6 / 에피소드 3)
+- **유사도 임계값**: 0.7 (현재 구현: 사실 0.25 / 요약 0.30 / 턴 0.40)
 - **검색 시간 목표**: < 50ms
 
-### 5.3. L3 (HDD) - 장기 기억
+### 5.3. L3 (HDD) - 장기 기억 (미구현)
 - **검색 방식**: PostgreSQL + pgvector (HNSW 인덱스)
 - **검색 범위**: 전체 아카이브 데이터
 - **검색 개수**: Top 5 (핵심 기억만)
@@ -351,7 +358,9 @@ WHERE tablename = 'conversations';
 
 ## 6. 구현 예시
 
-### 6.1. Python 구현 (FastAPI)
+### 6.1. Python 구현 (FastAPI) — 설계 예시
+
+실제 구현은 `psycopg2` 동기 쿼리(`MemoryService.retrieve_facts`·`retrieve_episodes`)를 `asyncio.to_thread`로 감싼다.
 
 ```python
 from fastapi import FastAPI

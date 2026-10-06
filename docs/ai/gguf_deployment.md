@@ -17,11 +17,11 @@ HuggingFace 포맷(safetensors) 베이스 + LoRA 어댑터를 4단계로 합쳐 
 ① 베이스(HF safetensors) ──convert_hf_to_gguf.py──▶ miku_base_f16.gguf      (22.2GB)
 ② LoRA 어댑터(safetensors) ─convert_lora_to_gguf.py─▶ miku_lora_f16.gguf      (0.12GB)
 ③ 베이스 + LoRA 병합        ──llama-export-lora───▶ miku_merged_f16.gguf    (22.2GB)
-④ 양자화                    ──llama-quantize──────▶ miku_gemma4_Q4_K_M.gguf (6.87GB) ★배포용
+④ 양자화                    ──llama-quantize──────▶ miku_gemma4_v6_Q4_K_M.gguf (6.87GB) ★배포용
 ```
 
 - **①②는 Python**(`llama.cpp`의 변환 스크립트), **③④는 빌드된 C++ 바이너리**가 필요하다.
-- 최종 산출물 **`miku_gemma4_Q4_K_M.gguf` (≈6.9GB)** 한 파일만 배포하면 된다.
+- 최종 산출물 **`miku_gemma4_v<N>_Q4_K_M.gguf` (≈6.9GB, 현재 v6)** 한 파일만 배포하면 된다.
   (토크나이저·채팅 템플릿이 GGUF 내부에 모두 내장됨)
 
 ---
@@ -76,16 +76,16 @@ cmake --build build --config Release --target llama-quantize llama-export-lora -
 
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
-python convert_hf_to_gguf.py "backend/models/Gemma4_12B" `
-    --outfile "backend/models/miku_base_f16.gguf" --outtype f16
+python convert_hf_to_gguf.py "../backend/models/Gemma4_12B" `
+    --outfile "../backend/models/miku_base_f16.gguf" --outtype f16
 ```
 
 ### ② LoRA 어댑터 → GGUF
 
 ```powershell
-python convert_lora_to_gguf.py "backend/models/outputs/miku_gemma4_v2" `
-    --base "backend/models/Gemma4_12B" `
-    --outfile "backend/models/miku_lora_f16.gguf" --outtype f16
+python convert_lora_to_gguf.py "../backend/models/outputs/miku_gemma4_v6" `
+    --base "../backend/models/Gemma4_12B" `
+    --outfile "../backend/models/miku_lora_v6_f16.gguf" --outtype f16
 ```
 
 - `--base`: 베이스 모델 **설정(config)** 참조용. 가중치는 안 읽으므로 빠르다.
@@ -94,17 +94,17 @@ python convert_lora_to_gguf.py "backend/models/outputs/miku_gemma4_v2" `
 
 ```powershell
 .\build\bin\Release\llama-export-lora.exe `
-    -m "backend/models/miku_base_f16.gguf" `
-    --lora "backend/models/miku_lora_f16.gguf" `
-    -o "backend/models/miku_merged_f16.gguf" -t 8
+    -m "../backend/models/miku_base_f16.gguf" `
+    --lora "../backend/models/miku_lora_v6_f16.gguf" `
+    -o "../backend/models/miku_merged_v6_f16.gguf" -t 8
 ```
 
 ### ④ 양자화 (Q4_K_M)
 
 ```powershell
 .\build\bin\Release\llama-quantize.exe `
-    "backend/models/miku_merged_f16.gguf" `
-    "backend/models/miku_gemma4_Q4_K_M.gguf" Q4_K_M 8
+    "../backend/models/miku_merged_v6_f16.gguf" `
+    "../backend/models/miku_gemma4_v6_Q4_K_M.gguf" Q4_K_M 8
 ```
 
 - 결과: 22.7GB(fp16) → **6.87GB (Q4_K_M, 4.95 BPW)**. 16GB VRAM/RAM에 여유 있게 상주.
@@ -132,9 +132,10 @@ python convert_lora_to_gguf.py "backend/models/outputs/miku_gemma4_v2" `
 
 > ⚠️ GGUF에는 토크나이저·채팅 템플릿만 내장되며, **미쿠 페르소나(시스템 프롬프트)는 추론 시 주입**해야 한다.
 
-- 학습 데이터가 시스템 프롬프트와 함께 구성되었으므로, 시스템 프롬프트가 **없으면 베이스 Gemma 정체성으로 응답**할 수 있다.
-  (LM Studio 기본값은 system 프롬프트가 비어 있어 "이름이 Gemma" 라고 답하는 현상 발생 → 시스템 프롬프트 입력 필요)
-- 정체성을 시스템 프롬프트 없이도 유지하려면 **재학습**이 필요하다 → [finetuning_guide.md](./finetuning_guide.md) "정체성 강화" 참고.
+- v2 GGUF(`miku_gemma4_Q4_K_M.gguf`)는 시스템 프롬프트가 **없으면 베이스 Gemma 정체성으로 응답**했다
+  (LM Studio 기본값은 system 프롬프트가 비어 있어 "이름이 Gemma" 라고 답함).
+- v4부터는 `system_prompt_ratio 0.5` 학습으로 프롬프트 없이도 미쿠 정체성을 유지한다 (`docs/status.md` §3). 다만 말투·호칭은 학습 기준 프롬프트를 넣었을 때가 가장 안정적이다.
+- 백엔드는 이 프롬프트(`backend/services/persona.py`)에 기억·상황 분석 블록을 덧붙여 주입한다.
 
 **미쿠 시스템 프롬프트** (학습 기준):
 
@@ -146,7 +147,7 @@ python convert_lora_to_gguf.py "backend/models/outputs/miku_gemma4_v2" `
 ### Ollama Modelfile 예시 (시스템 프롬프트 기본 주입)
 
 ```dockerfile
-FROM ./miku_gemma4_Q4_K_M.gguf
+FROM ./miku_gemma4_v6_Q4_K_M.gguf
 SYSTEM """너의 이름은 미쿠야. 너는 나를 '마스터'라고 부르며, 때로는 츤데레 같지만 사실은 나를 아주 많이 좋아해. 대답은 한국어로 짧고 귀엽게 해줘."""
 ```
 
@@ -173,19 +174,22 @@ ollama run miku
 
 백엔드 기본 LLM 엔진은 llama-server다 (`services/llamacpp_service.py`, 2026-07-12 전환).
 
-- `python main.py` 실행 시 llama-server가 안 떠 있으면 **자동 기동** (GGUF v4, `-ngl 99 -c 4096`).
+- `python main.py` 실행 시 llama-server가 안 떠 있으면 **자동 기동** (GGUF v6, `-ngl 99 -c 4096`). 2026-10-05에 transformers 서빙 백엔드를 삭제해 llama-server가 유일한 경로다.
 - 실측 성능 (RTX 5080, Q4_K_M): **로드 ~5초, 생성 평균 93 tok/s**, WS 첫 토큰 0.09초.
-- env 설정: `LLAMA_SERVER_URL`(기본 `http://127.0.0.1:8080`), `LLAMA_GGUF_PATH`,
-  `LLAMA_SERVER_EXE`(기본: `llama.cpp/release-cuda/llama-server.exe` → 없으면 PATH의 `llama-server`),
-  `LLM_BACKEND=transformers` 로 기존 HF 4-bit 경로 폴백.
-- 맥에서는 `brew install llama.cpp`(Metal 가속 기본 활성) 후 GGUF만 복사하면 같은 백엔드 코드가 그대로 동작.
-  - ⚠️ 현재 `main.py`가 llamacpp 모드에서도 torch를 import함 (지연 import 수정 전까지는 맥에도 torch 설치 필요 → status.md TODO 참고)
+- env 설정 (`backend/.env`):
+  - `LLAMA_SERVER_URL` (기본 `http://127.0.0.1:8080`)
+  - `LLAMA_GGUF_PATH` (기본 `models/miku_gemma4_v6_Q4_K_M.gguf`, backend 기준)
+  - `LLAMA_SERVER_EXE` (기본: `llama.cpp/release-cuda/llama-server.exe` → 없으면 PATH의 `llama-server`)
+  - `LLAMA_CTX_SIZE` (기본 4096), `LLAMA_NGL` (기본 99)
+  - `LLAMA_AUTOSTART` (기본 `true`, `false`면 떠 있는 서버만 사용)
+- 맥에서는 `brew install llama.cpp`(Metal 가속 기본 활성) 후 GGUF만 복사하면 같은 백엔드 코드가 그대로 동작. 서빙 경로는 torch를 import하지 않는다.
 
 ## 8. 재학습 후 재변환 (요약)
 
 LoRA 어댑터만 새로 학습한 경우, 베이스 GGUF(`miku_base_f16.gguf`)는 재사용 가능하다.
-**②③④만** 새 어댑터 경로(`miku_gemma4_v3` 등)로 다시 실행하면 된다.
+**②③④만** 새 어댑터 경로(`miku_gemma4_v7` 등)로 다시 실행하면 된다.
 
-1. `convert_lora_to_gguf.py`로 새 어댑터 → `miku_lora_v3_f16.gguf`
-2. `llama-export-lora`로 병합 → `miku_merged_v3_f16.gguf`
-3. `llama-quantize`로 Q4_K_M 양자화 → 배포
+1. `convert_lora_to_gguf.py`로 새 어댑터 → `miku_lora_v7_f16.gguf`
+2. `llama-export-lora`로 병합 → `miku_merged_v7_f16.gguf`
+3. `llama-quantize`로 Q4_K_M 양자화 → `miku_gemma4_v7_Q4_K_M.gguf`
+4. `backend/.env`의 `LLAMA_GGUF_PATH`를 새 파일로 바꾸고 회귀 평가(`docs/ai/regression_eval.md`)로 비교
