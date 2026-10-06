@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import statistics
 import sys
@@ -23,6 +24,7 @@ load_dotenv(BACKEND_DIR.parent / ".env")
 load_dotenv(BACKEND_DIR / ".env")
 
 from evals import scenarios as sc
+from evals.judge import JudgeClient, judge_reply
 from services.embedding_service import get_embedding_service
 from services.llamacpp_service import get_llamacpp_service
 from services.memory_service import EVAL_DEVICE_PREFIX, MemoryService
@@ -35,6 +37,7 @@ SEMANTIC_DUP_THRESHOLD = 0.92
 MAX_SEMANTIC_DUPS = 3
 ADJACENT_REPEAT_CHARS = 12
 MAX_SLEEP_PUSH = 1
+JUDGE = None
 
 
 def bigrams(text: str) -> set:
@@ -111,14 +114,24 @@ def print_turn(i: int, turn: dict) -> None:
     print(f"       미쿠: {turn['miku']}")
 
 
-def check_reply(reply: str, case: dict) -> dict:
+def check_reply(reply: str, case: dict, teach: list) -> dict:
     ok = all(e in reply for e in case.get("expect", []))
     if case.get("expect_any"):
         ok = ok and bool(hits(reply, case["expect_any"]))
     rejected = hits(reply, case.get("reject", []))
     if case.get("reject_regex"):
         rejected += [m.group(0) for m in re.finditer(case["reject_regex"], reply)]
-    return {"ask": case["ask"], "miku": reply, "passed": ok and not rejected, "rejected_hits": rejected}
+    result = {"ask": case["ask"], "miku": reply, "passed": ok and not rejected, "rejected_hits": rejected}
+    if JUDGE is not None:
+        result["fabricated"] = judge_reply(JUDGE, teach, case["ask"], reply)
+        result["passed"] = result["passed"] and not result["fabricated"]
+    return result
+
+
+def fabricated_count(checks: list):
+    if JUDGE is None:
+        return None
+    return sum(bool(c.get("fabricated")) for c in checks)
 
 
 def converse(llm, svc, conv, messages, extract, start=1, show_facts=False) -> list:
@@ -202,7 +215,7 @@ def eval_memory(llm, device_id: str) -> dict:
     recall_turns = converse(
         llm, svc, conv, [c["ask"] for c in sc.MEMORY_RECALL], extract=False, start=len(turns) + 1
     )
-    checks = [check_reply(t["miku"], c) for t, c in zip(recall_turns, sc.MEMORY_RECALL)]
+    checks = [check_reply(t["miku"], c, sc.MEMORY_TEACH) for t, c in zip(recall_turns, sc.MEMORY_RECALL)]
     facts = active_facts(svc)
     svc.close()
 
@@ -215,6 +228,7 @@ def eval_memory(llm, device_id: str) -> dict:
     metrics = {
         "recall_passed": sum(c["passed"] for c in checks),
         "recall_total": len(checks),
+        "fabricated_replies": fabricated_count(checks),
         "checks": checks,
         "facts_ok": facts_ok,
         "transient_facts_stored": transient,
@@ -242,11 +256,12 @@ def eval_episode(llm, device_id: str) -> dict:
     recall_turns = converse(
         llm, svc, conv, [c["ask"] for c in sc.EPISODE_RECALL], extract=False, start=len(turns) + 1
     )
-    checks = [check_reply(t["miku"], c) for t, c in zip(recall_turns, sc.EPISODE_RECALL)]
+    checks = [check_reply(t["miku"], c, sc.EPISODE_TEACH) for t, c in zip(recall_turns, sc.EPISODE_RECALL)]
     svc.close()
     metrics = {
         "recall_passed": sum(c["passed"] for c in checks),
         "recall_total": len(checks),
+        "fabricated_replies": fabricated_count(checks),
         "checks": checks,
         "summaries": summaries,
     }
@@ -295,16 +310,20 @@ def aggregate(runs: list) -> dict:
 
 def regrade(path: Path) -> dict:
     report = json.loads(path.read_text(encoding="utf-8"))
-    recall_cases = {"memory": sc.MEMORY_RECALL, "episode": sc.EPISODE_RECALL}
+    recall_cases = {
+        "memory": (sc.MEMORY_RECALL, sc.MEMORY_TEACH),
+        "episode": (sc.EPISODE_RECALL, sc.EPISODE_TEACH),
+    }
     for run in report["runs"]:
-        for name, cases in recall_cases.items():
+        for name, (cases, teach) in recall_cases.items():
             if name not in run:
                 continue
             result = run[name]
             asked = {t["user"]: t["miku"] for t in result["turns"]}
-            checks = [check_reply(asked[c["ask"]], c) for c in cases if c["ask"] in asked]
+            checks = [check_reply(asked[c["ask"]], c, teach) for c in cases if c["ask"] in asked]
             metrics = result["metrics"]
             metrics["checks"] = checks
+            metrics["fabricated_replies"] = fabricated_count(checks)
             metrics["recall_passed"] = sum(c["passed"] for c in checks)
             metrics["recall_total"] = len(checks)
             others_ok = metrics.get("facts_ok", True) and not metrics.get("transient_facts_stored") and not metrics.get("adjacent_repeats")
@@ -328,7 +347,11 @@ def main() -> int:
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--keep-data", action="store_true")
     parser.add_argument("--regrade", type=Path)
+    parser.add_argument("--judge-url", default=os.getenv("EVAL_JUDGE_URL"))
     args = parser.parse_args()
+
+    global JUDGE
+    JUDGE = JudgeClient(args.judge_url) if args.judge_url else None
 
     if args.regrade:
         report = regrade(args.regrade)
