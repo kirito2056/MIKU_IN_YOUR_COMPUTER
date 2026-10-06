@@ -16,15 +16,6 @@ def resolve_model_path(model_name: str) -> str:
     return str(BACKEND_DIR / model_name)
 
 
-def is_gemma4_model(model_path: str) -> bool:
-    config_path = Path(model_path) / "config.json"
-    if not config_path.exists():
-        return False
-    with open(config_path, "r", encoding="utf-8") as f:
-        config = json.load(f)
-    return config.get("model_type") == "gemma4_unified"
-
-
 def load_chat_records(dataset_path: Path) -> list:
     records = []
 

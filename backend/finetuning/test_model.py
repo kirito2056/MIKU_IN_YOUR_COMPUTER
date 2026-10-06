@@ -8,7 +8,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from finetuning.model_utils import is_gemma4_model, resolve_backend_path, resolve_model_path
+from finetuning.model_utils import resolve_backend_path, resolve_model_path
 from services.persona import MIKU_SYSTEM_PROMPT
 
 DEFAULT_LORA_PATH = "models/outputs/miku_gemma4_v6"
@@ -18,22 +18,14 @@ def load_model_and_tokenizer(
     base_model_name: str,
     lora_path,
     use_4bit: bool = True,
-    gemma4: bool = False,
 ):
     import torch
     from peft import PeftModel
-    from transformers import (
-        AutoModelForCausalLM,
-        AutoModelForMultimodalLM,
-        AutoProcessor,
-        AutoTokenizer,
-        BitsAndBytesConfig,
-    )
+    from transformers import AutoModelForMultimodalLM, AutoProcessor, BitsAndBytesConfig
 
     model_path = resolve_model_path(base_model_name)
-    gemma4 = gemma4 or is_gemma4_model(model_path)
 
-    print(f"📥 베이스 모델 로딩: {base_model_name} (경로: {model_path}, gemma4={gemma4})")
+    print(f"📥 베이스 모델 로딩: {base_model_name} (경로: {model_path})")
 
     has_gpu = torch.cuda.is_available()
     if not has_gpu:
@@ -52,18 +44,16 @@ def load_model_and_tokenizer(
         )
         print(f"   ✅ GPU VRAM: {gpu_vram_gb:.1f}GB")
 
-    dtype_key = "dtype" if gemma4 else "torch_dtype"
-    model_cls = AutoModelForMultimodalLM if gemma4 else AutoModelForCausalLM
     try:
         load_kwargs = {"trust_remote_code": True}
         if has_gpu:
-            load_kwargs[dtype_key] = torch.float16
+            load_kwargs["dtype"] = torch.float16
             load_kwargs["device_map"] = "auto"
-            load_kwargs["attn_implementation"] = "eager" if gemma4 else "sdpa"
+            load_kwargs["attn_implementation"] = "eager"
             if bnb_config:
                 load_kwargs["quantization_config"] = bnb_config
         else:
-            load_kwargs[dtype_key] = torch.float32
+            load_kwargs["dtype"] = torch.float32
             load_kwargs["device_map"] = "cpu"
             load_kwargs["low_cpu_mem_usage"] = True
             offload_folder = os.path.join(tempfile.gettempdir(), "model_offload")
@@ -71,7 +61,7 @@ def load_model_and_tokenizer(
             load_kwargs["offload_folder"] = offload_folder
             print(f"💾 디스크 오프로드 폴더: {offload_folder}")
 
-        base_model = model_cls.from_pretrained(model_path, **load_kwargs)
+        base_model = AutoModelForMultimodalLM.from_pretrained(model_path, **load_kwargs)
     except (ValueError, RuntimeError, MemoryError) as e:
         error_msg = str(e)
         if "CPU or the disk" in error_msg and use_4bit and has_gpu:
@@ -85,10 +75,9 @@ def load_model_and_tokenizer(
                 ),
                 "device_map": {"": 0},
                 "trust_remote_code": True,
+                "attn_implementation": "eager",
             }
-            if gemma4:
-                retry_kw["attn_implementation"] = "eager"
-            base_model = model_cls.from_pretrained(model_path, **retry_kw)
+            base_model = AutoModelForMultimodalLM.from_pretrained(model_path, **retry_kw)
         elif "out of memory" in error_msg.lower() or "killed" in error_msg.lower() or isinstance(e, MemoryError):
             print("\n❌ 메모리 부족 오류 발생!")
             print("\n💡 해결 방법:")
@@ -103,12 +92,8 @@ def load_model_and_tokenizer(
         else:
             raise
 
-    if gemma4:
-        processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
-        tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
-    else:
-        processor = None
-        tokenizer = AutoTokenizer.from_pretrained(model_path)
+    processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
+    tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -133,27 +118,17 @@ def generate_response(
 ):
     import torch
 
-    if processor is not None:
-        messages = [
-            {"role": "system", "content": MIKU_SYSTEM_PROMPT},
-            {"role": "user", "content": user_message},
-        ]
-        inputs = processor.apply_chat_template(
-            messages,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-            add_generation_prompt=True,
-        )
-    else:
-        input_text = tokenizer.apply_chat_template(
-            [{"role": "user", "content": user_message}],
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        inputs = tokenizer(input_text, return_tensors="pt")
-        if "token_type_ids" not in inputs:
-            inputs["token_type_ids"] = torch.zeros_like(inputs["input_ids"])
+    messages = [
+        {"role": "system", "content": MIKU_SYSTEM_PROMPT},
+        {"role": "user", "content": user_message},
+    ]
+    inputs = processor.apply_chat_template(
+        messages,
+        tokenize=True,
+        return_dict=True,
+        return_tensors="pt",
+        add_generation_prompt=True,
+    )
 
     if hasattr(model, "device"):
         device = model.device
@@ -186,21 +161,15 @@ def generate_response(
             inputs.pop("token_type_ids", None)
             outputs = model.generate(**inputs, **gen_kwargs)
 
-    if processor is not None:
-        input_len = inputs["input_ids"].shape[-1]
-        response = processor.decode(outputs[0][input_len:], skip_special_tokens=False)
-        if hasattr(processor, "parse_response"):
-            parsed = processor.parse_response(response)
-            if isinstance(parsed, dict) and parsed.get("content"):
-                return parsed["content"].strip()
-        if "<|turn>model" in response:
-            response = response.split("<|turn>model")[-1]
-        return response.replace("<turn|>", "").strip()
-
-    response = tokenizer.decode(outputs[0], skip_special_tokens=True)
-    if "assistant" in response.lower():
-        response = response.split("assistant")[-1].strip()
-    return response
+    input_len = inputs["input_ids"].shape[-1]
+    response = processor.decode(outputs[0][input_len:], skip_special_tokens=False)
+    if hasattr(processor, "parse_response"):
+        parsed = processor.parse_response(response)
+        if isinstance(parsed, dict) and parsed.get("content"):
+            return parsed["content"].strip()
+    if "<|turn>model" in response:
+        response = response.split("<|turn>model")[-1]
+    return response.replace("<turn|>", "").strip()
 
 
 def test_personality(model, tokenizer, processor=None):
@@ -259,11 +228,6 @@ def main():
         help="베이스 모델 경로 (backend 기준 상대경로 또는 절대경로)",
     )
     parser.add_argument(
-        "--gemma4",
-        action="store_true",
-        help="Gemma 4 모델 로딩 (config.json 자동 감지도 가능)",
-    )
-    parser.add_argument(
         "--lora_path",
         type=str,
         default=DEFAULT_LORA_PATH,
@@ -306,7 +270,6 @@ def main():
         args.base_model,
         lora_path,
         use_4bit=args.use_4bit,
-        gemma4=args.gemma4,
     )
 
     print("\n✅ 모델 로딩 완료!\n")

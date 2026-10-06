@@ -204,18 +204,6 @@ class Conversation:
     def l1(self) -> List[Dict[str, str]]:
         return list(self._l1)
 
-    def build_messages(
-        self,
-        user_message: str,
-        insight: Optional[Dict] = None,
-        prompt_message: Optional[str] = None,
-    ) -> List[Dict[str, str]]:
-        l1 = self.l1
-        system = self.service.build_system_prompt(
-            user_message, insight, self.session_id, previous_user_message=_previous_user_message(l1)
-        )
-        return self._compose(system, l1, prompt_message or user_message)
-
     @staticmethod
     def _compose(system: str, l1: List[Dict[str, str]], message: str) -> List[Dict[str, str]]:
         return [{"role": "system", "content": system}] + l1 + [{"role": "user", "content": message}]
@@ -244,16 +232,6 @@ class Conversation:
         insight = analysis.result() if analysis is not None else None
         system = render_system_prompt(date.today(), user_message, facts, episodes.result(), insight)
         return insight, self._compose(system, l1, message)
-
-    def analyze(
-        self, user_message: str, llm_service, prompt_message: Optional[str] = None
-    ) -> Optional[Dict]:
-        if MemoryService.is_small_talk(user_message):
-            return None
-        dialogue = _dialogue_text(
-            self.l1 + [{"role": "user", "content": prompt_message or user_message}]
-        )
-        return self.service.analyze_dialogue(dialogue, user_message, llm_service)
 
     def _remember(self, user_message: str, miku_response: str) -> Optional[Dict]:
         pair = [
@@ -502,20 +480,6 @@ class MemoryService:
 
     def query_vector(self, text: str) -> str:
         return self._vec(self._embedder.embed_query(text))
-
-    def build_system_prompt(
-        self,
-        user_message: str,
-        insight: Optional[Dict],
-        session_id: Optional[str],
-        previous_user_message: Optional[str] = None,
-    ) -> str:
-        today = date.today()
-        facts = self.retrieve_facts(user_message, qvec=self.query_vector(user_message))
-        episodes = self.retrieve_episodes(
-            _episode_query(user_message, previous_user_message), session_id
-        )
-        return render_system_prompt(today, user_message, facts, episodes, insight)
 
     def analyze_dialogue(
         self, dialogue: str, user_message: str, llm_service, qvec: Optional[str] = None

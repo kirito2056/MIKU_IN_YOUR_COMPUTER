@@ -7,18 +7,13 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from finetuning.model_utils import is_gemma4_model, resolve_backend_path
+from finetuning.model_utils import resolve_backend_path
 
 
 def merge_lora(base_model_path: str, lora_path: str, output_path: str):
     import torch
     from peft import PeftModel
-    from transformers import (
-        AutoModelForCausalLM,
-        AutoModelForMultimodalLM,
-        AutoProcessor,
-        AutoTokenizer,
-    )
+    from transformers import AutoModelForMultimodalLM, AutoProcessor
 
     print("LoRA Merge Start!")
 
@@ -33,31 +28,18 @@ def merge_lora(base_model_path: str, lora_path: str, output_path: str):
         if not Path(path).exists():
             raise FileNotFoundError(f"{label} 경로가 없습니다: {path}")
 
-    gemma4 = is_gemma4_model(base_model_path)
-    model_cls = AutoModelForMultimodalLM if gemma4 else AutoModelForCausalLM
-    print(f"Detected architecture: {'Gemma 4 (gemma4_unified)' if gemma4 else 'CausalLM (Gemma 3 등)'}")
-
     print("\n1. Loading base model... (using RAM)")
-    load_kwargs = dict(
+    base_model = AutoModelForMultimodalLM.from_pretrained(
+        base_model_path,
         device_map="cpu",
         low_cpu_mem_usage=True,
         trust_remote_code=True,
+        dtype=torch.float16,
+        attn_implementation="eager",
     )
-    if gemma4:
-        load_kwargs["dtype"] = torch.float16
-        load_kwargs["attn_implementation"] = "eager"
-    else:
-        load_kwargs["torch_dtype"] = torch.float16
 
-    base_model = model_cls.from_pretrained(base_model_path, **load_kwargs)
-
-    print("2. Loading tokenizer/processor...")
-    if gemma4:
-        processor = AutoProcessor.from_pretrained(base_model_path, trust_remote_code=True)
-        tokenizer = None
-    else:
-        processor = None
-        tokenizer = AutoTokenizer.from_pretrained(base_model_path)
+    print("2. Loading processor...")
+    processor = AutoProcessor.from_pretrained(base_model_path, trust_remote_code=True)
 
     print(f"3. Applying LoRA adapter... ({lora_path})")
     peft_model = PeftModel.from_pretrained(base_model, lora_path, device_map="cpu")
@@ -72,10 +54,7 @@ def merge_lora(base_model_path: str, lora_path: str, output_path: str):
         safe_serialization=True,
         max_shard_size="2GB",
     )
-    if processor is not None:
-        processor.save_pretrained(output_path)
-    else:
-        tokenizer.save_pretrained(output_path)
+    processor.save_pretrained(output_path)
 
     print("\nMerge completed! Ready for GGUF conversion.")
 
