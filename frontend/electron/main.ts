@@ -79,6 +79,11 @@ function createWindow() {
     if (mainWindow === win) mainWindow = null;
   });
 
+  const keepOnTop = () => win.setAlwaysOnTop(true, 'screen-saver');
+  keepOnTop();
+  win.on('blur', keepOnTop);
+  win.on('show', keepOnTop);
+
   win.setIgnoreMouseEvents(true, { forward: true });
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
