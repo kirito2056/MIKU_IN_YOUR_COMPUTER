@@ -2,7 +2,7 @@
 
 이 문서는 `docs/` 폴더에 정의된 기획/설계와 실제 구현된 코드베이스 간의 진행 상황을 비교하고 추적하기 위한 문서입니다.
 
-**프론트엔드 실행 환경**: Node.js 24.14.0, `npm install --legacy-peer-deps` 필요. `npm run dev` (Vite) + `npm run electron:start` (Electron) 동시 실행.
+**프론트엔드 실행 환경**: Node.js 24.14.0, `npm install --legacy-peer-deps` 필요. 개발은 `npm run dev` (Vite) + `npm run electron:dev` 동시 실행, 빌드본은 `npm run build` 후 `npm run electron:start` (`app://miku` 스킴으로 dist 로드).
 
 ## 📊 전체 진행률 요약
 
@@ -27,7 +27,11 @@
 - [x] **모델 확보**: Gemma 4 12B(`gemma4_unified`)로 전환 완료 (2026-06, Gemma 3에서 마이그레이션)
 - [x] **GGUF 배포 파이프라인**: 베이스→GGUF 변환, LoRA 병합(`llama-export-lora`), Q4_K_M 양자화(6.87GB)까지 확립. LM Studio(Windows)/Mac(Metal) 구동 확인 → `docs/ai/gguf_deployment.md`
 - [x] **transformers 서빙 백엔드 삭제** (2026-10-05): `services/llm_service.py`·`run_chat.py`·`LLM_BACKEND` 스위치 제거 → 서빙은 llama-server 한 경로. transformers는 파인튜닝·병합(`train_lora_gemma4.py`, `merge_lora.py`, `test_model.py`)에만 사용. 2026-10-06에 `.env.example`의 `LLM_BACKEND`/`LLM_MODEL_PATH`/`LORA_PATH`도 정리
-- [x] **구 Gemma 3 산출물 정리**: `Gemma_12B`(베이스), `miku_12B_merged`(병합본), `miku_lora_v1/v2`, 구 체크포인트 등 약 47GB 삭제 (2026-07-12). 현재 `models/`에는 Gemma4 베이스 + `outputs/miku_gemma4_v1~v6` + GGUF만 유지
+- [x] **구 Gemma 3 산출물 정리**: `Gemma_12B`(베이스), `miku_12B_merged`(병합본), `miku_lora_v1/v2`, 구 체크포인트 등 약 47GB 삭제 (2026-07-12). 현재 `backend/models/` (2026-10-10 기준):
+  - 베이스·보조 모델: `Gemma4_12B`, `embeddinggemma`, `GPT-SoVITS-v3`, `mediapipe`, `Whisper_large_v3`
+  - 학습 산출: `outputs/miku_gemma4_v1`~`v6`
+  - GGUF: `gemma4_base_Q4_K_M`, `miku_base_f16`, `miku_gemma4_Q4_K_M`(v4 이전), `miku_gemma4_v4/v5/v6_Q4_K_M`, `miku_lora_f16`·`miku_lora_v4/v5/v6_f16`, `miku_merged_f16`·`miku_merged_v4/v5_f16`
+  - [ ] 정리 후보: `Whisper_large_v3`는 서비스 코드(backend·frontend)에서 참조하지 않음. 구버전 GGUF(`miku_gemma4_Q4_K_M`, v4/v5, `miku_merged_*_f16` 각 약 22GB)도 v6 서빙 확정 후 정리 대상
 - [x] **추론 엔진 결정 → llama.cpp 전환 완료** (2026-07-12): `services/llamacpp_service.py` — llama-server(OpenAI 호환 API) 자동 기동 + SSE 스트리밍. GGUF 서빙 — 현재 v6 (`LLAMA_GGUF_PATH`). **로드 ~5초, 생성 평균 93 tok/s** (당시 transformers 4-bit: 로드 수 분)
 - [x] **GGUF v4 재생성** (2026-07-12): 기존 Q4_K_M이 v2 어댑터 기반(프롬프트 없으면 Gemma 정체성 노출)이어서 v4로 ②③④ 재변환 → `miku_gemma4_v4_Q4_K_M.gguf`
 - [x] **torch 없이 서빙 (맥 실행 대비)**: 서빙 경로는 torch/transformers를 import하지 않음. 맥 의존성은 `fastapi uvicorn websockets requests python-dotenv` + 기억 기능용 `psycopg2`
@@ -90,7 +94,7 @@
 
 ### 7. Vision / Hardware (The Eyes)
 - [x] **웹캠 비전 (Eye1)** (2026-07-20): `services/vision_service.py` — OpenCV 직접 캡처 + MediaPipe Tasks(CPU) FaceLandmarker(표정·머리 pitch)/GestureRecognizer/PoseLandmarker(자세) + 조도·모션·얼굴 등장/이탈 이벤트 → `docs/ai/vision.md` §3.4
-    - API: `POST /api/vision/start|stop`, `GET /api/vision/cameras|preview(MJPEG)|state`, 모니터 페이지 `GET /vision`. `VISION_AUTOSTART`·`VISION_CAMERA_INDEX`·`VISION_FPS`(기본 15)·`VISION_MODEL_DIR`
+    - API: `POST /api/vision/start|stop|cameras`(`X-Miku-Client: 1` 필요), `GET /api/vision/preview(MJPEG)|state`, 모니터 페이지 `GET /vision`. `VISION_AUTOSTART`·`VISION_CAMERA_INDEX`·`VISION_FPS`(기본 15)·`VISION_MODEL_DIR`
     - 채팅 연동: 실행 중이면 `[시각] 웹캠: …` 요약을 유저 메시지 앞에 삽입 (기억 검색 쿼리에는 미포함)
 - [ ] **멀티모달 이해**: Gemma 4 Vision(이미지 직접 입력)·화면 인식(Eye2) 미구현
 

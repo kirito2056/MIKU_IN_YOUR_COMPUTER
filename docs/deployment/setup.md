@@ -25,13 +25,16 @@ cd miku-in-your-computer
 ```powershell
 python -m venv venv
 ./venv/Scripts/activate
-# torch: RTX 5080(sm_120)은 cu128 빌드 필요 (파인튜닝용, 서빙에는 불필요)
-pip install torch==2.10.0+cu128 torchvision==0.25.0+cu128 torchaudio==2.10.0+cu128 --index-url https://download.pytorch.org/whl/cu128
 pip install -r backend/requirements.txt
 copy backend\.env.example backend\.env
 ```
 
-- 서빙만 할 때(맥 등)는 `fastapi uvicorn websockets requests python-dotenv psycopg2-binary`만 있으면 된다.
+- `requirements.txt`는 서빙용이다 (LLM은 llama-server를 HTTP로 호출하므로 torch·transformers 불필요).
+- 파인튜닝·LoRA 병합·`test_model.py`까지 하려면 추가로 설치한다. RTX 5080(sm_120)은 torch cu128 빌드가 필요하다.
+  ```powershell
+  pip install torch==2.10.0+cu128 torchvision==0.25.0+cu128 torchaudio==2.10.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+  pip install -r backend/requirements-finetune.txt
+  ```
 
 ### C. Frontend Setup
 ```bash
@@ -69,14 +72,18 @@ python scripts/dev_db.py --reset   # DB volume 초기화 후 재생성
 ## 4. 실행 (Running)
 ```powershell
 cd backend; python main.py        # llama-server(8080)·임베딩 서버(8091) 자동 기동, API는 8000
-cd frontend; npm run dev          # Vite
-cd frontend; npm run electron:start
+cd frontend; npm run dev          # Vite (개발 모드)
+cd frontend; npm run electron:dev # Vite dev 서버(5173)를 띄우는 창
 ```
 
--   `electron:start`는 `dist/electron/main.js`를 실행하므로 처음이거나 `electron/*.ts`를 고쳤으면 `npx tsc -p electron`으로 먼저 컴파일한다.
+-   Electron은 `dist/electron/main.js`를 실행하므로 처음이거나 `electron/*.ts`를 고쳤으면 `npx tsc -p electron`으로 먼저 컴파일한다.
+-   기본(`npm run electron:start`)은 빌드된 `dist/`를 커스텀 스킴 `app://miku`로 띄운다. 먼저 `npm run build`가 필요하고, Vite dev 서버는 필요 없다.
+-   dev 서버를 쓰려면 `electron:dev`(`--miku-dev` 플래그)로 띄우거나 `MIKU_DEV=1` 환경 변수를 준다. 예전 `MIKU_LOAD_DIST`는 없어졌다.
+-   백엔드 CORS·WebSocket Origin 허용 목록은 `http://localhost:5173`, `http://127.0.0.1:5173`, `app://miku` 세 개다.
+-   Electron은 단일 인스턴스로 돈다. 두 번째 실행은 기존 창을 앞으로 가져오고 종료된다.
 
 -   **Prod Build**: `npm run build` (프론트 + Electron 메인 프로세스 빌드). 인스톨러 패키징은 아직 없음.
 
 ## 5. Docker
 -   `docker-compose.yml`은 **PostgreSQL(pgvector)만** 띄운다. 백엔드·llama-server는 로컬에서 직접 실행.
--   `backend/Dockerfile`은 있지만 GPU·llama-server 구성이 없어 현재 실행 경로에는 쓰지 않는다.
+-   백엔드 컨테이너 이미지는 두지 않는다. Windows용 llama-server·웹캠·로컬 DB에 묶여 있어 컨테이너로 돌릴 수 없다.
