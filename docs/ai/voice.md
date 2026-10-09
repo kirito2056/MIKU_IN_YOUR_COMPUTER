@@ -26,10 +26,27 @@
 
 ### 4.1 TTS 스트리밍 테스트
 
-**1. API 서버 실행** (스트리밍 모드)
+**1. API 서버 실행**
+```powershell
+backend\models\GPT-SoVITS-v3\venv\Scripts\python.exe backend\scripts\sovits_v3_api.py
+# 옵션: -s <SoVITS 가중치> -g <GPT 가중치> -p 9880 --sample-steps 32
+```
+
+`backend/scripts/sovits_v3_api.py`는 `inference_webui`의 v3 추론을 감싸고 `api.py`와 같은 쿼리(`text`, `text_language`, `refer_wav_path`, `prompt_text`, `prompt_language`)를 받아 OGG를 돌려준다. 그래서 `tts_service.py`는 바꿀 필요가 없다. 파라미터 없는 `GET /`은 400이라 백엔드 health 체크에서 "연결됨"으로 잡힌다.
+
+`api.py`와 `run_tts_api.bat`을 쓰지 않는 이유:
+- `api.py`는 v1/v2 가중치만 읽는다. `MIKU_e3_s117_l32.pth`는 v3 LoRA 형식(헤더 `03`)이라 로드에 조용히 실패하고, 합성 요청 때 `KeyError: 'default'`가 난다.
+- 동봉된 `runtime/`(Python 3.9, torch 2.0.0+cu118)에는 RTX 5080(sm_120) 커널이 없다. attention이 NaN을 내서 T2S 디코딩이 0/1500에서 끝나지 않는다.
+
+**TTS venv 구성** (2026-10-10, Python 3.10)
 ```powershell
 cd backend/models/GPT-SoVITS-v3
-run_tts_api.bat
-# 또는 수동 실행:
-python api.py -s SoVITS_weights_v3/MIKU_e3_s117_l32.pth -g GPT_weights_v3/MIKU-e15.ckpt -dr "참조.wav" -dt "참조텍스트" -dl ja -sm normal -mt ogg
+py -3.10 -m venv venv
+venv\Scripts\python.exe -m pip install torch==2.10.0 torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cu128
+runtime\python.exe -m pip freeze > freeze.txt   # torch @ ..., torch-directml 줄은 지운다
+venv\Scripts\python.exe -m pip install -r freeze.txt
 ```
+- 추론에 필요 없고 3.10에서 빌드가 안 되는 패키지는 뺀다: `av`, `LangSegment`, `openai-whisper`, `PySimpleGUI`, `umap`, `faster-whisper`, `fairseq`.
+- `pyopenjtalk`는 3.10용 wheel이 없어서 `pyopenjtalk-plus`(같은 모듈명)로 대체한다.
+- 버전 조정: `numpy==1.26.4`, `numba==0.60.0`, `librosa==0.10.2`, `ffmpy==0.3.2`, `sympy>=1.13.3`, `fast_langdetect>=0.3.1`. freeze 설치가 torch를 내리면 cu128 torch를 `--no-deps`로 다시 깐다.
+- GPT_SoVITS 코드가 `fast_langdetect.infer`(0.3 이상)를 쓰고, BigVGAN이 자기 폴더를 `sys.path`에 요구한다. 스크립트에서 BigVGAN 경로를 추가해 둔다.
