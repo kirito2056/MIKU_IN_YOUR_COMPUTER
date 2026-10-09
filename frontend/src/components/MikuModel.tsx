@@ -23,6 +23,7 @@ const MOTIONS = Array.from(
 const TALK_MOTION_INDICES = [1, 2, 3, 4]
 const CROSSFADE_SEC = 0.5
 const LOOK_AT_PROXY_NAME = 'lookAtQuaternionProxy'
+const MAX_MOTION_LOAD_FAILURES = 3
 
 function randomIndexExcept(count: number, except: number) {
   if (count <= 1) return 0
@@ -57,6 +58,13 @@ class VRMAGLTFLoader extends GLTFLoader {
     super()
     this.register((parser) => new VRMAnimationLoaderPlugin(parser))
   }
+}
+
+async function loadVRMAnimation(url: string): Promise<VRMAnimation> {
+  const vrmaGltf = await new VRMAGLTFLoader().loadAsync(url)
+  const animations = vrmaGltf.userData?.vrmAnimations as VRMAnimation[] | undefined
+  if (!animations?.length) throw new Error(`VRMA 애니메이션 없음: ${url}`)
+  return animations[0]
 }
 
 function useLookAtTarget() {
@@ -99,6 +107,8 @@ function useIdleBreathing(vrm: VRM | null, active: boolean) {
   const time = useRef(0)
   const tempQuat = useRef(new THREE.Quaternion())
   const deltaQuat = useRef(new THREE.Quaternion())
+  const baseQuat = useRef(new THREE.Quaternion())
+  const tempEuler = useRef(new THREE.Euler())
   const basePose = useRef<VRMPose | null>(null)
 
   useFrame((_, delta) => {
@@ -116,27 +126,20 @@ function useIdleBreathing(vrm: VRM | null, active: boolean) {
 
     const pose: VRMPose = { ...basePose.current }
 
-    const applyBreath = (boneName: string) => {
+    const applyRotation = (boneName: string, x: number, y: number) => {
       const base = basePose.current?.[boneName as keyof VRMPose]?.rotation
-      const baseQ = base ? new THREE.Quaternion().fromArray(base) : new THREE.Quaternion()
-      deltaQuat.current.setFromEuler(new THREE.Euler(breath, 0, 0))
-      tempQuat.current.copy(baseQ).multiply(deltaQuat.current)
+      if (base) baseQuat.current.fromArray(base)
+      else baseQuat.current.identity()
+      deltaQuat.current.setFromEuler(tempEuler.current.set(x, y, 0))
+      tempQuat.current.copy(baseQuat.current).multiply(deltaQuat.current)
       pose[boneName as keyof VRMPose] = {
         ...pose[boneName as keyof VRMPose],
         rotation: tempQuat.current.toArray() as [number, number, number, number],
       }
     }
 
-    const applySway = (boneName: string) => {
-      const base = basePose.current?.[boneName as keyof VRMPose]?.rotation
-      const baseQ = base ? new THREE.Quaternion().fromArray(base) : new THREE.Quaternion()
-      deltaQuat.current.setFromEuler(new THREE.Euler(0, sway, 0))
-      tempQuat.current.copy(baseQ).multiply(deltaQuat.current)
-      pose[boneName as keyof VRMPose] = {
-        ...pose[boneName as keyof VRMPose],
-        rotation: tempQuat.current.toArray() as [number, number, number, number],
-      }
-    }
+    const applyBreath = (boneName: string) => applyRotation(boneName, breath, 0)
+    const applySway = (boneName: string) => applyRotation(boneName, 0, sway)
 
     if (humanoid.getNormalizedBone(VRMHumanBoneName.Spine)) applyBreath(VRMHumanBoneName.Spine)
     if (humanoid.getNormalizedBone(VRMHumanBoneName.Chest)) applyBreath(VRMHumanBoneName.Chest)
@@ -197,6 +200,8 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
   const currentActionRef = useRef<THREE.AnimationAction | null>(null)
   const retireTimers = useRef(new Set<ReturnType<typeof setTimeout>>())
   const finishedWhileSpeaking = useRef(false)
+  const animationCache = useRef(new Map<string, VRMAnimation>())
+  const motionLoadFailures = useRef(0)
   const [vrmaActive, setVrmaActive] = useState(false)
   const [currentMotionIndex, setCurrentMotionIndex] = useState(() =>
     Math.floor(Math.random() * MOTIONS.length),
@@ -251,17 +256,27 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
     const motionName = MOTIONS[currentMotionIndex]
     onMotionSelect?.(motionName)
 
-    new VRMAGLTFLoader().load(
-      `${ASSET_BASE}motions/${motionName}`,
-      (vrmaGltf) => {
+    const handleMotionFailure = () => {
+      if (currentActionRef.current === null) setVrmaActive(false)
+      motionLoadFailures.current += 1
+      if (motionLoadFailures.current >= MAX_MOTION_LOAD_FAILURES) return
+      setCurrentMotionIndex((prev) => randomIndexExcept(MOTIONS.length, prev))
+    }
+
+    const motionPath = `${ASSET_BASE}motions/${motionName}`
+    const cached = animationCache.current.get(motionPath)
+    const animationPromise = cached
+      ? Promise.resolve(cached)
+      : loadVRMAnimation(motionPath).then((animation) => {
+          animationCache.current.set(motionPath, animation)
+          return animation
+        })
+
+    animationPromise.then(
+      (animation) => {
         if (cancelled) return
-        const animations = vrmaGltf.userData?.vrmAnimations as VRMAnimation[] | undefined
-        if (!animations?.length) {
-          console.warn('[VRMA] 재생 불가:', motionName)
-          return
-        }
         try {
-          const clip = createVRMAnimationClip(animations[0], vrm)
+          const clip = createVRMAnimationClip(animation, vrm)
 
           if (!mixerRef.current) {
             mixerRef.current = new THREE.AnimationMixer(vrm.scene)
@@ -299,17 +314,17 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
           onFinished = handleFinished
           activeMixer.addEventListener('finished', handleFinished)
 
+          motionLoadFailures.current = 0
           setVrmaActive(true)
         } catch (e) {
           console.error('[VRMA] 재생 에러:', e)
-          setVrmaActive(false)
+          handleMotionFailure()
         }
       },
-      undefined,
       (err) => {
         if (cancelled) return
-        console.error('[VRMA] 로드 실패:', err)
-        setVrmaActive(false)
+        console.error('[VRMA] 로드 실패:', motionName, err)
+        handleMotionFailure()
       },
     )
 

@@ -1,8 +1,13 @@
 import type { LipSyncShape } from '../stores/avatarStore'
 
+let timeData = new Uint8Array(0)
+let freqData = new Uint8Array(0)
+
 export function computeLipSync(analyser: AnalyserNode): LipSyncShape {
-  const timeData = new Uint8Array(analyser.fftSize)
-  const freqData = new Uint8Array(analyser.frequencyBinCount)
+  if (timeData.length !== analyser.fftSize) timeData = new Uint8Array(analyser.fftSize)
+  if (freqData.length !== analyser.frequencyBinCount) {
+    freqData = new Uint8Array(analyser.frequencyBinCount)
+  }
 
   analyser.getByteTimeDomainData(timeData)
   let sumSq = 0

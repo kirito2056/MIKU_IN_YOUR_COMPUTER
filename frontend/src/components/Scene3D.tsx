@@ -6,6 +6,7 @@ export function Scene3D({ onMotionSelect }: { onMotionSelect?: (motionName: stri
     <Canvas
       camera={{ position: [0, 0.25, 2.2], fov: 35 }}
       gl={{ alpha: true, antialias: true }}
+      dpr={[1, 1.5]}
       style={{ width: '100%', height: '100%', background: 'transparent' }}
     >
       <ambientLight intensity={0.8} />

@@ -40,6 +40,9 @@ Mixamo 애니메이션(.fbx)은 실사 비율이라 미쿠에게 바로 입히�
 
 현재 구현은 런타임 리타겟팅 없이 **VRMA 클립**만 재생한다 (`VRMAnimationLoaderPlugin` + `createVRMAnimationClip`, 0.5초 crossfade).
 
+-   한 번 읽은 VRMA는 경로별로 메모리에 캐시해 다음 전환 때 다시 받지 않는다.
+-   VRMA 로드·파싱이 실패하면 다른 모션으로 넘어간다. 연속 3번 실패하면 더 넘기지 않고 멈춘다 (`MAX_MOTION_LOAD_FAILURES`).
+
 ### Option A: Runtime Retargeting (미사용)
 -   `three-vrm`의 헬퍼 기능을 사용하거나, `Mixamo` 애니메이션의 Bone Name을 VRM Bone Name으로 매핑하여 실시간으로 적용.
 -   장점: 애니메이션 파일을 수정할 필요 없음.

@@ -3,6 +3,8 @@
 ## 1. Electron 투명 윈도우 (Transparent Window)
 -   **Click-Through**: 평소에는 마우스 이벤트를 통과시켜(Pass-through) 바탕화면 아이콘이나 뒤쪽 창을 클릭할 수 있게 함.
 -   **Interactive Area**: 미쿠의 3D 모델이 있는 영역만 마우스 이벤트를 캡처(`setIgnoreMouseEvents` 동적 제어).
+-   **모델 영역 크기**: 좌하단 고정, 높이 `min(1440px, 100vh)`에 너비는 높이의 2/3. 1080p에서도 머리가 잘리지 않는다. 캔버스 DPR은 `[1, 1.5]`로 제한한다.
+-   **로딩**: 기본은 빌드된 `dist/`를 `app://miku` 스킴(`protocol.handle`)으로 띄우고, dev 서버는 `--miku-dev`/`MIKU_DEV=1`일 때만 쓴다. 단일 인스턴스로 동작한다.
 
 ## 2. 물리 엔진 및 상호작용 (Physics & Interaction)
 -   **Window Parkour**:

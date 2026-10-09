@@ -52,8 +52,8 @@ function App() {
         position: 'absolute',
         left: 0,
         bottom: 0,
-        width: '960px',
-        height: '1440px',
+        width: 'calc(min(1440px, 100vh) * 2 / 3)',
+        height: 'min(1440px, 100vh)',
         boxSizing: 'border-box',
         pointerEvents: 'auto',
       }}>

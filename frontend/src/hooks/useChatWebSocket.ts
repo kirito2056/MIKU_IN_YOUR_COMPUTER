@@ -54,6 +54,7 @@ export function useChatWebSocket() {
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const keepaliveTimer = useRef<ReturnType<typeof setInterval> | null>(null)
   const turnRef = useRef<Turn | null>(null)
+  const abandonedTurn = useRef<{ withTts: boolean } | null>(null)
   const audioChunksRef = useRef<string[]>([])
   const playbackId = useRef(0)
   const lastServerError = useRef<string | null>(null)
@@ -81,14 +82,14 @@ export function useChatWebSocket() {
     stopCurrentPlayback()
   }, [])
 
-  const armTurnTimeout = useCallback((ws: WebSocket) => {
+  const armTurnTimeout = useCallback(() => {
     const turn = turnRef.current
     if (!turn) return
     if (turn.timer) clearTimeout(turn.timer)
     turn.timer = setTimeout(() => {
       if (turnRef.current !== turn) return
+      abandonedTurn.current = { withTts: turn.withTts }
       endTurn(new Error('응답 시간이 초과되었습니다.'))
-      if (wsRef.current === ws) ws.close()
     }, WS_REQUEST_IDLE_TIMEOUT_MS)
   }, [endTurn])
 
@@ -123,6 +124,7 @@ export function useChatWebSocket() {
       if (unmounted.current || wsRef.current !== ws) return
       reconnectAttempts.current = 0
       lastServerError.current = null
+      abandonedTurn.current = null
       setStatus('connected')
       setStatusMessage('연결됨')
       if (keepaliveTimer.current) clearInterval(keepaliveTimer.current)
@@ -144,8 +146,20 @@ export function useChatWebSocket() {
 
       if (data.type === 'pong') return
 
+      const abandoned = abandonedTurn.current
+      if (abandoned) {
+        const finished =
+          data.type === 'error' ||
+          data.type === 'tts_error' ||
+          data.type === 'audio_end' ||
+          (!abandoned.withTts &&
+            (data.type === 'stream_end' || data.type === 'response'))
+        if (finished) abandonedTurn.current = null
+        return
+      }
+
       const turn = turnRef.current
-      if (turn) armTurnTimeout(ws)
+      if (turn) armTurnTimeout()
 
       switch (data.type) {
         case 'stream_start':
@@ -183,7 +197,10 @@ export function useChatWebSocket() {
           endTurn()
           return
         case 'error':
-          if (turn) {
+          if (turn && turn.text !== null) {
+            setTtsError(data.message)
+            endTurn()
+          } else if (turn) {
             endTurn(new Error(data.message))
           } else {
             lastServerError.current = data.message
@@ -197,6 +214,7 @@ export function useChatWebSocket() {
     ws.onclose = () => {
       if (unmounted.current || wsRef.current !== ws) return
       wsRef.current = null
+      abandonedTurn.current = null
       if (keepaliveTimer.current) {
         clearInterval(keepaliveTimer.current)
         keepaliveTimer.current = null
@@ -273,7 +291,7 @@ export function useChatWebSocket() {
           text: null,
           timer: null,
         }
-        armTurnTimeout(ws)
+        armTurnTimeout()
         ws.send(
           JSON.stringify({
             type: 'chat',
