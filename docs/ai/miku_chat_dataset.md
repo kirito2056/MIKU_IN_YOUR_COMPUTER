@@ -5,7 +5,7 @@
 
 ## 로딩 방식
 
-- 기본 인자: `--dataset_path datasets/miku_chat` 실행 위치와 상관없이 **`backend/finetuning/` 기준**으로 해석한다.
+- 기본 인자: `--dataset_path finetuning/datasets/miku_chat` 실행 위치와 상관없이 **`backend/` 기준**으로 해석한다 (`--model_name`·`--output_dir`도 같음).
 - 해당 디렉터리 **이하의 모든 `*.json`**을 합쳐 로드한다.
 - 파일명이 `_`로 시작하는 JSON(`_manifest.json` 등)은 로더에서 **제외**한다.
 

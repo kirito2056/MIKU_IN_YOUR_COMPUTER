@@ -16,7 +16,7 @@ MIKU IN YOUR COMPUTER 프로젝트에서 Gemma 4 12B 모델을 미쿠의 성격�
 ### 1.2. 소프트웨어 요구사항
 - Python 3.11 이상
 - CUDA 11.8 이상 (GPU 사용 시)
-- 필요한 라이브러리: `requirements.txt` 참고
+- 필요한 라이브러리: `pip install -r backend/requirements-finetune.txt` (서빙용 `requirements.txt` + torch·transformers·peft·datasets·accelerate·bitsandbytes)
 
 ## 2. 학습 데이터
 
@@ -43,6 +43,7 @@ MIKU IN YOUR COMPUTER 프로젝트에서 Gemma 4 12B 모델을 미쿠의 성격�
 
 ```bash
 cd backend
+pip install -r requirements-finetune.txt
 python scripts/download_gemma4_12b.py   # 최초 1회, models/Gemma4_12B
 python finetuning/train_lora_gemma4.py
 ```
@@ -52,12 +53,12 @@ python finetuning/train_lora_gemma4.py
 | 파라미터 | 기본값 |
 | :--- | :--- |
 | `--model_name` | `models/Gemma4_12B` (backend 기준) |
-| `--dataset_path` | `datasets/miku_chat` (`backend/finetuning` 기준) |
-| `--output_dir` | 비우면 `models/outputs/miku_gemma4_v<N+1>` 자동 증가 |
+| `--dataset_path` | `finetuning/datasets/miku_chat` (backend 기준) |
+| `--output_dir` | 비우면 `models/outputs/miku_gemma4_v<N+1>` 자동 증가 (지정 시 backend 기준) |
 | `--num_epochs` / `--batch_size` / `--grad_accum` | 2 / 1 / 8 |
 | `--learning_rate` | 2e-4 |
 | `--lora_r` / `--lora_alpha` | 32 / 64 |
-| `--max_seq_length` | 320 (넘는 샘플은 경고와 함께 제외) |
+| `--max_seq_length` | 384 (v6 학습은 320). 넘는 샘플이 있으면 모델 로딩 전에 개수·출처를 출력하고 에러로 종료 |
 | `--system_prompt_ratio` | 0.5 |
 | `--seed` | 42 |
 | 4-bit | 기본 켜짐, 끄려면 `--no_4bit` |
@@ -196,6 +197,7 @@ python finetuning/train_lora_gemma4.py --max_vram_gb 14.0 --system_prompt_ratio 
      할당 10.4GB인데 "예약됐지만 미사용" 1.73GB — 스텝마다 텐서 크기가 바뀌어 생긴 **단편화**로 판단. Windows는 `expandable_segments`를 지원하지 않음.
   3. v5와 같은 **고정 패딩(`padding="max_length"`) + `--max_seq_length 320`** 으로 학습 (모든 스텝 메모리 형태 동일).
   - 새 데이터도 **샘플당 320 토큰 이하**로 만들 것 (측정: 위 토큰 길이 스크립트 또는 `tokenizer.apply_chat_template` 후 토큰화).
+  - 2026-10-10: 기본값을 384로 올리고 초과 샘플을 조용히 빼던 동작을 에러 종료로 바꿈. 기억 회상 샘플이 최대 315 토큰이라 320에 거의 닿아 있어, 조금만 길어져도 학습에서 빠지는 걸 모르고 지나갈 수 있었음. 384 고정 패딩은 320보다 스텝당 메모리가 늘어나므로 OOM이 나면 `--max_seq_length 320`으로 되돌린다.
 - **응답 템플릿** (2026-10-05): 서빙(`enable_thinking=False`)은 모델 턴을 `<|turn>model\n<|channel>thought\n<channel|>`로 시작한다. 학습 텍스트도 같은 빈 thought 채널을 붙여 렌더링하고, collator의 `response_template`도 이 문자열을 쓴다 (`completion_collator.py`).
 
 ### (6) 학습 후

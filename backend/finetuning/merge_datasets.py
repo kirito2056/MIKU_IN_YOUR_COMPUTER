@@ -108,7 +108,7 @@ def main():
     with open(out, "w", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, indent=2)
     print(f"[OK] 병합 완료: {out} (총 {len(merged)}개)")
-    print("  단일 파일로 학습: python finetuning/train_lora_gemma4.py --dataset_path datasets/miku_merged_chat.json")
+    print("  단일 파일로 학습: python finetuning/train_lora_gemma4.py --dataset_path finetuning/datasets/miku_merged_chat.json")
     return 0
 
 

@@ -4,10 +4,11 @@
 
 ## Gemma 4 12B QLoRA
 
-### 1. 모델 다운로드
+### 1. 의존성·모델 다운로드
 
 ```bash
 cd backend
+pip install -r requirements-finetune.txt
 python scripts/download_gemma4_12b.py
 ```
 
@@ -22,11 +23,12 @@ python finetuning/train_lora_gemma4.py
 
 인자 없이 실행하면 v6 설정을 그대로 쓴다 (`models/outputs/miku_gemma4_v6/metadata.json`):
 `num_epochs=2`, `batch_size=1`, `grad_accum=8`, `learning_rate=2e-4`, `lora_r=32`, `lora_alpha=64`,
-`max_seq_length=320`, `system_prompt_ratio=0.5`, `seed=42`, 4-bit. 출력은 `models/outputs/miku_gemma4_v<N+1>`.
+`max_seq_length=384`(v6 학습 당시 320), `system_prompt_ratio=0.5`, `seed=42`, 4-bit. 출력은 `models/outputs/miku_gemma4_v<N+1>`.
+`--model_name`·`--dataset_path`·`--output_dir`의 상대 경로는 실행 위치와 상관없이 모두 `backend/` 기준이다.
 
 - 모델 턴은 서빙(`enable_thinking=False`)과 같은 `<|turn>model\n<|channel>thought\n<channel|>` 접두로 렌더링하고,
   loss는 그 뒤 응답과 `<turn|>`에만 걸린다.
-- `max_seq_length`를 넘는 샘플은 잘라 쓰지 않고 경고와 함께 제외한다.
+- `max_seq_length`를 넘는 샘플이 하나라도 있으면 모델을 올리기 전에 개수·출처(`파일#인덱스`)를 출력하고 에러로 끝난다. 샘플을 쪼개거나 줄인 뒤 다시 실행한다.
 
 ### 3. 테스트
 
@@ -71,7 +73,7 @@ python finetuning/check_eval_leakage.py
 1. **형식**: `datasets/custom_miku_example.json` 처럼 `messages` 배열 (user/assistant).
 2. **병합**: `python finetuning/merge_datasets.py --into finetuning/datasets/miku_chat/playful_daily/chat.json --custom finetuning/datasets/내대화.json`  
    또는 전체를 한 파일로: `--base finetuning/datasets/miku_chat --custom ... --out finetuning/datasets/miku_merged_chat.json`
-3. **학습**: 기본은 `--dataset_path datasets/miku_chat` (디렉터리 전체 로드). 단일 파일이면 해당 `.json` 경로 지정.
+3. **학습**: 기본은 `--dataset_path finetuning/datasets/miku_chat` (디렉터리 전체 로드). 단일 파일이면 `--dataset_path finetuning/datasets/miku_merged_chat.json` 처럼 `backend/` 기준 경로 지정.
 
 ## 상세 가이드
 

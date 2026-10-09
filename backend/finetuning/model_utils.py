@@ -16,7 +16,7 @@ def resolve_model_path(model_name: str) -> str:
     return str(BACKEND_DIR / model_name)
 
 
-def load_chat_records(dataset_path: Path) -> list:
+def load_chat_records(dataset_path: Path, sources: list | None = None) -> list:
     records = []
 
     def take_from_loaded(data, src: str):
@@ -25,6 +25,8 @@ def load_chat_records(dataset_path: Path) -> list:
         for i, item in enumerate(data):
             if isinstance(item, dict) and "messages" in item:
                 records.append(item)
+                if sources is not None:
+                    sources.append(f"{src}#{i}")
             else:
                 print(f"  [경고] {src} 항목 {i} 건너뜀 (messages 없음)")
 

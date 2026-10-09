@@ -347,6 +347,7 @@ def main() -> int:
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--keep-data", action="store_true")
     parser.add_argument("--regrade", type=Path)
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--judge-url", default=os.getenv("EVAL_JUDGE_URL"))
     args = parser.parse_args()
 
@@ -355,7 +356,9 @@ def main() -> int:
 
     if args.regrade:
         report = regrade(args.regrade)
-        args.regrade.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        out = args.out or args.regrade.with_name(f"{args.regrade.stem}_regraded.json")
+        out.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        print(f"saved: {out}")
         for name, s in report["summary"].items():
             print(f"{name}: {json.dumps(s, ensure_ascii=False)}")
         return 0

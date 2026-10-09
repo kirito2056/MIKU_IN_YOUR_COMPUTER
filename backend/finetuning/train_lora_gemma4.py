@@ -24,6 +24,7 @@ from finetuning.model_utils import (
     load_chat_records,
     print_hf_gated_model_hint,
     print_trainable_parameters,
+    resolve_backend_path,
     resolve_model_path,
 )
 from services.persona import MIKU_SYSTEM_PROMPT
@@ -35,14 +36,14 @@ GEMMA4_INSTRUCTION_TEMPLATE = "<|turn>user\n"
 
 V6_DEFAULTS = {
     "model_name": "models/Gemma4_12B",
-    "dataset_path": "datasets/miku_chat",
+    "dataset_path": "finetuning/datasets/miku_chat",
     "num_epochs": 2,
     "batch_size": 1,
     "grad_accum": 8,
     "learning_rate": 2e-4,
     "lora_r": 32,
     "lora_alpha": 64,
-    "max_seq_length": 320,
+    "max_seq_length": 384,
     "system_prompt_ratio": 0.5,
     "seed": 42,
 }
@@ -78,7 +79,8 @@ def load_and_prepare_dataset(
 ):
     from datasets import Dataset
 
-    data = load_chat_records(Path(dataset_path))
+    sources = []
+    data = load_chat_records(Path(dataset_path), sources)
     if not data:
         raise ValueError(f"학습할 대화 레코드가 없습니다: {dataset_path}")
 
@@ -97,17 +99,16 @@ def load_and_prepare_dataset(
     )
 
     lengths = [len(ids) for ids in tokenizer(texts, add_special_tokens=False)["input_ids"]]
-    kept = [t for t, n in zip(texts, lengths) if n <= max_seq_length]
-    dropped = [(i, n) for i, n in enumerate(lengths) if n > max_seq_length]
-    if dropped:
-        print(
-            f"   ⚠️  max_seq_length={max_seq_length} 초과 {len(dropped)}개 제외 "
-            f"(최대 {max(n for _, n in dropped)} 토큰, 인덱스 {[i for i, _ in dropped][:20]})"
+    over = [(sources[i], n) for i, n in enumerate(lengths) if n > max_seq_length]
+    if over:
+        lines = "\n".join(f"     {n} 토큰  {src}" for src, n in over[:50])
+        more = f"\n     ... 외 {len(over) - 50}개" if len(over) > 50 else ""
+        sys.exit(
+            f"❌ max_seq_length={max_seq_length} 초과 샘플 {len(over)}개 "
+            f"(최대 {max(n for _, n in over)} 토큰). 샘플을 줄이거나 쪼개세요:\n{lines}{more}"
         )
-    if not kept:
-        raise ValueError("max_seq_length 이내 샘플이 없습니다.")
 
-    dataset = Dataset.from_list([{"text": t} for t in kept])
+    dataset = Dataset.from_list([{"text": t} for t in texts])
 
     def tokenize_function(examples):
         return tokenizer(
@@ -191,13 +192,16 @@ def main() -> None:
     )
 
     model_path = resolve_model_path(args.model_name)
+    dataset_path = resolve_backend_path(args.dataset_path)
 
     if args.output_dir == "models/outputs/miku_gemma4":
         args.output_dir = str(next_output_dir(BACKEND_DIR))
+    else:
+        args.output_dir = str(resolve_backend_path(args.output_dir))
 
     print("🚀 미쿠 Gemma 4 QLoRA 파인튜닝 시작!")
     print(f"   모델: {args.model_name} (경로: {model_path})")
-    print(f"   데이터셋: {args.dataset_path}")
+    print(f"   데이터셋: {dataset_path}")
     print(f"   출력 디렉토리: {args.output_dir}")
 
     has_gpu = torch.cuda.is_available()
@@ -235,6 +239,20 @@ def main() -> None:
     tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+
+    print("\n📚 데이터셋 로딩 중...")
+    train_dataset = load_and_prepare_dataset(
+        str(dataset_path),
+        tokenizer,
+        max_seq_length=args.max_seq_length,
+        system_prompt_ratio=args.system_prompt_ratio,
+        seed=args.seed,
+    )
+    print(f"   학습 샘플 수: {len(train_dataset)}")
+
+    sample_text = render_training_text(tokenizer, format_messages(load_chat_records(dataset_path)[0]))
+    print("\n📝 채팅 템플릿 샘플 (학습 전 확인):")
+    print(sample_text[:400] + ("..." if len(sample_text) > 400 else ""))
 
     bnb_config = None
     if args.use_4bit and has_gpu:
@@ -276,21 +294,6 @@ def main() -> None:
     model = get_peft_model(model, lora_config)
     model.config.use_cache = False
     print_trainable_parameters(model)
-
-    print("\n📚 데이터셋 로딩 중...")
-    dataset_path = Path(__file__).parent / args.dataset_path
-    train_dataset = load_and_prepare_dataset(
-        str(dataset_path),
-        tokenizer,
-        max_seq_length=args.max_seq_length,
-        system_prompt_ratio=args.system_prompt_ratio,
-        seed=args.seed,
-    )
-    print(f"   학습 샘플 수: {len(train_dataset)}")
-
-    sample_text = render_training_text(tokenizer, format_messages(load_chat_records(dataset_path)[0]))
-    print("\n📝 채팅 템플릿 샘플 (학습 전 확인):")
-    print(sample_text[:400] + ("..." if len(sample_text) > 400 else ""))
 
     training_args = TrainingArguments(
         output_dir=args.output_dir,
