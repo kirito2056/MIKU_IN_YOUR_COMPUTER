@@ -8,6 +8,8 @@ from typing import Optional
 
 SOVITS_ROOT = Path(__file__).resolve().parents[1] / "models" / "GPT-SoVITS-v3"
 
+OGG_WRITE_BLOCK = 4096
+
 LANGUAGE_ALIASES = {
     "zh": "all_zh",
     "ja": "all_ja",
@@ -73,7 +75,9 @@ def synthesize(text: str, text_language: str, refer_wav_path: str, prompt_text: 
         raise RuntimeError("합성 결과가 비어 있습니다.")
     sr, audio = result
     buf = io.BytesIO()
-    sf.write(buf, audio, sr, format="OGG", subtype="VORBIS")
+    with sf.SoundFile(buf, "w", samplerate=sr, channels=1, format="OGG", subtype="VORBIS") as f:
+        for i in range(0, len(audio), OGG_WRITE_BLOCK):
+            f.write(audio[i : i + OGG_WRITE_BLOCK])
     return buf.getvalue()
 
 
