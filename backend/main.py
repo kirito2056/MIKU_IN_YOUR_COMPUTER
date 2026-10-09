@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 load_dotenv()
 
@@ -18,11 +19,9 @@ from routers import chat, tts, vision
 DEFAULT_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
-    "file://",
-    "null",
+    "app://miku",
 ]
+ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
 
 
 def load_allowed_origins() -> list[str]:
@@ -39,7 +38,7 @@ ALLOWED_ORIGINS = load_allowed_origins()
 async def lifespan(app: FastAPI):
     tts_service = get_tts_service()
     app.state.tts_service = tts_service
-    tts_status = tts_service.health_status()
+    tts_status = await asyncio.to_thread(tts_service.health_status)
     if tts_status["ready"]:
         print(f"✅ TTS 서비스 준비 완료 ({tts_service.base_url})")
     elif tts_status["configured"]:
@@ -82,6 +81,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="MIKU IN YOUR COMPUTER (Backend)", lifespan=lifespan)
 app.state.allowed_origins = ALLOWED_ORIGINS
 
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -100,7 +100,9 @@ app.include_router(vision.page_router)
 async def root(request: Request):
     llm_service = request.app.state.llm_service
     tts_service = request.app.state.tts_service
-    tts_ready = tts_service is not None and tts_service.health_status()["ready"]
+    tts_ready = tts_service is not None and (
+        await asyncio.to_thread(tts_service.health_status)
+    )["ready"]
     return {
         "message": "Miku Backend is running!",
         "platform": sys.platform,
@@ -113,10 +115,13 @@ async def root(request: Request):
 async def health_check(request: Request):
     llm_service = request.app.state.llm_service
     tts_service = request.app.state.tts_service
-    tts_status = tts_service.health_status() if tts_service else {"ready": False}
+    tts_status = (
+        await asyncio.to_thread(tts_service.health_status) if tts_service else {"ready": False}
+    )
+    model_loaded = llm_service is not None and await asyncio.to_thread(llm_service.is_available)
     return {
         "status": "healthy",
-        "model_loaded": llm_service is not None and llm_service._is_loaded,
+        "model_loaded": model_loaded,
         "tts": tts_status,
     }
 

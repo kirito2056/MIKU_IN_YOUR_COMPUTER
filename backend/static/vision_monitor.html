@@ -220,6 +220,7 @@
 
 <script>
 const POLL_MS = 500;
+const CONTROL_HEADERS = { "X-Miku-Client": "1" };
 const $ = (id) => document.getElementById(id);
 
 const EXPR = {
@@ -377,10 +378,10 @@ $("btnPickCam").addEventListener("click", async () => {
   const picker = $("camPicker");
   if (picker.classList.contains("open")) { picker.classList.remove("open"); return; }
   picker.classList.add("open");
-  $("camHint").textContent = "카메라를 하나씩 훑는 중… (몇 초 걸려, 캡처는 잠시 멈춰)";
+  $("camHint").textContent = "카메라를 하나씩 훑는 중… (몇 초 걸려, 캡처는 잠시 멈췄다가 다시 켜져)";
   $("camList").innerHTML = "";
   try {
-    const r = await fetch("/api/vision/cameras");
+    const r = await fetch("/api/vision/cameras", { method: "POST", headers: CONTROL_HEADERS });
     const d = await r.json();
     $("camHint").textContent = d.cameras.length
       ? "네가 보이는 화면을 클릭하면 그 카메라로 시작해."
@@ -396,7 +397,7 @@ $("btnPickCam").addEventListener("click", async () => {
       div.append(img, label);
       div.addEventListener("click", async () => {
         $("camHint").textContent = `index ${cam.index}로 시작하는 중…`;
-        const res = await fetch("/api/vision/start?camera_index=" + cam.index, { method: "POST" });
+        const res = await fetch("/api/vision/start?camera_index=" + cam.index, { method: "POST", headers: CONTROL_HEADERS });
         if (res.ok) {
           picker.classList.remove("open");
           logEvent(`📷 카메라 전환: index ${cam.index} (${cam.width}x${cam.height})`);
@@ -416,7 +417,7 @@ $("btnPickCam").addEventListener("click", async () => {
 
 $("btnStart").addEventListener("click", async () => {
   setStatus("off", "웹캠 여는 중…");
-  const r = await fetch("/api/vision/start", { method: "POST" });
+  const r = await fetch("/api/vision/start", { method: "POST", headers: CONTROL_HEADERS });
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
     setStatus("err", body.detail || "시작 실패");
@@ -426,7 +427,7 @@ $("btnStart").addEventListener("click", async () => {
   }
 });
 $("btnStop").addEventListener("click", async () => {
-  await fetch("/api/vision/stop", { method: "POST" });
+  await fetch("/api/vision/stop", { method: "POST", headers: CONTROL_HEADERS });
   logEvent("⏹️ 캡처 중지");
 });
 

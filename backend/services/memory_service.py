@@ -771,13 +771,18 @@ class MemoryService:
 _memory_service: Optional[MemoryService] = None
 _memory_failed_at: Optional[float] = None
 _memory_init_lock = threading.Lock()
+_memory_closed = False
 
 
 def get_memory_service() -> Optional[MemoryService]:
     global _memory_service, _memory_failed_at
+    if _memory_closed:
+        return None
     if _memory_service is not None:
         return _memory_service
     with _memory_init_lock:
+        if _memory_closed:
+            return None
         if _memory_service is not None:
             return _memory_service
         if _memory_failed_at is not None and time.monotonic() - _memory_failed_at < RETRY_INIT_AFTER_S:
@@ -794,8 +799,9 @@ def get_memory_service() -> Optional[MemoryService]:
 
 
 def close_memory_service(llm_service=None) -> None:
-    global _memory_service
+    global _memory_service, _memory_closed
     with _memory_init_lock:
+        _memory_closed = True
         service, _memory_service = _memory_service, None
     try:
         if service is not None:

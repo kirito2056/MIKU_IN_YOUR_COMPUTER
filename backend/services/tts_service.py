@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -10,6 +11,7 @@ from typing import Iterator, Optional, Tuple
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 VOICE_ROOT = PROJECT_ROOT / "voice" / "datasets"
 SLICED_LIST = VOICE_ROOT / "asr" / "sliced.list"
+HEALTH_CACHE_TTL_S = 5.0
 
 
 class TTSServiceError(Exception):
@@ -55,6 +57,7 @@ class TTSService:
         self.prompt_language = prompt_language
         self.timeout = timeout
         self.chunk_size = chunk_size
+        self._health_cache: Optional[Tuple[float, dict]] = None
 
     @classmethod
     def from_env(cls) -> "TTSService":
@@ -109,16 +112,21 @@ class TTSService:
             return False
 
     def health_status(self) -> dict:
+        cached = self._health_cache
+        if cached is not None and time.monotonic() - cached[0] < HEALTH_CACHE_TTL_S:
+            return dict(cached[1])
         ref_ok = self.is_configured()
         api_ok = self.check_api_reachable() if ref_ok else False
         ref_path, _ = (self.resolve_ref() if ref_ok else (None, None))
-        return {
+        status = {
             "configured": ref_ok,
             "api_reachable": api_ok,
             "ready": ref_ok and api_ok,
             "api_url": self.base_url,
             "ref_wav": ref_path,
         }
+        self._health_cache = (time.monotonic(), status)
+        return dict(status)
 
     def synthesize_stream(self, text: str) -> Iterator[bytes]:
         text = text.strip()

@@ -28,6 +28,7 @@ class LlamaCppService:
         gguf_path: str = DEFAULT_GGUF_PATH,
         server_exe: Optional[str] = None,
         ctx_size: int = 4096,
+        n_parallel: int = 2,
         n_gpu_layers: int = 99,
         autostart: bool = True,
         startup_timeout: float = 120.0,
@@ -36,6 +37,7 @@ class LlamaCppService:
         self.gguf_path = self._resolve_path(gguf_path)
         self.server_exe = Path(server_exe) if server_exe else find_server_exe()
         self.ctx_size = ctx_size
+        self.n_parallel = max(1, n_parallel)
         self.n_gpu_layers = n_gpu_layers
         self.startup_timeout = startup_timeout
         self._server = ManagedServer(self.server_url)
@@ -75,7 +77,8 @@ class LlamaCppService:
             "--host", "127.0.0.1",
             "--port", port,
             "-ngl", str(self.n_gpu_layers),
-            "-c", str(self.ctx_size),
+            "-c", str(self.ctx_size * self.n_parallel),
+            "--parallel", str(self.n_parallel),
             "--no-webui",
         ]
         print(f"🚀 llama-server 기동 중: {self.gguf_path.name} (port {port})")
@@ -230,6 +233,9 @@ class LlamaCppService:
             top_p=top_p,
         )
 
+    def is_available(self) -> bool:
+        return self._is_loaded and health_ok(self.server_url)
+
     def unload_model(self) -> None:
         if self._server.stop():
             print("✅ llama-server 종료 완료")
@@ -247,6 +253,7 @@ def get_llamacpp_service(**kwargs) -> LlamaCppService:
             gguf_path=os.getenv("LLAMA_GGUF_PATH", DEFAULT_GGUF_PATH),
             server_exe=os.getenv("LLAMA_SERVER_EXE") or None,
             ctx_size=int(os.getenv("LLAMA_CTX_SIZE", "4096")),
+            n_parallel=int(os.getenv("LLAMA_PARALLEL", "2")),
             n_gpu_layers=int(os.getenv("LLAMA_NGL", "99")),
             **{
                 "autostart": os.getenv("LLAMA_AUTOSTART", "true").lower() == "true",

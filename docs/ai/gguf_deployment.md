@@ -174,13 +174,14 @@ ollama run miku
 
 백엔드 기본 LLM 엔진은 llama-server다 (`services/llamacpp_service.py`, 2026-07-12 전환).
 
-- `python main.py` 실행 시 llama-server가 안 떠 있으면 **자동 기동** (GGUF v6, `-ngl 99 -c 4096`). 2026-10-05에 transformers 서빙 백엔드를 삭제해 llama-server가 유일한 경로다.
+- `python main.py` 실행 시 llama-server가 안 떠 있으면 **자동 기동** (GGUF v6, `-ngl 99 -c 8192 --parallel 2`). 2026-10-05에 transformers 서빙 백엔드를 삭제해 llama-server가 유일한 경로다.
 - 실측 성능 (RTX 5080, Q4_K_M): **로드 ~5초, 생성 평균 93 tok/s**, WS 첫 토큰 0.09초.
 - env 설정 (`backend/.env`):
   - `LLAMA_SERVER_URL` (기본 `http://127.0.0.1:8080`)
   - `LLAMA_GGUF_PATH` (기본 `models/miku_gemma4_v6_Q4_K_M.gguf`, backend 기준)
   - `LLAMA_SERVER_EXE` (기본: `llama.cpp/release-cuda/llama-server.exe` → 없으면 PATH의 `llama-server`)
-  - `LLAMA_CTX_SIZE` (기본 4096), `LLAMA_NGL` (기본 99)
+  - `LLAMA_CTX_SIZE` (슬롯당, 기본 4096), `LLAMA_NGL` (기본 99)
+  - `LLAMA_PARALLEL` (기본 2). 슬롯 수. `-c`에는 `LLAMA_CTX_SIZE × LLAMA_PARALLEL`이 들어가 슬롯당 컨텍스트는 그대로다. 백그라운드 사실 추출·요약이 다음 턴의 상황 분석·응답 생성과 슬롯을 다투지 않게 하려는 것 (KV 캐시 VRAM은 슬롯 수만큼 늘어남)
   - `LLAMA_AUTOSTART` (기본 `true`, `false`면 떠 있는 서버만 사용)
 - 맥에서는 `brew install llama.cpp`(Metal 가속 기본 활성) 후 GGUF만 복사하면 같은 백엔드 코드가 그대로 동작. 서빙 경로는 torch를 import하지 않는다.
 

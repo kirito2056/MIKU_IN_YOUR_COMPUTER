@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 
 from schemas.vision import (
@@ -18,6 +18,8 @@ from services.vision_service import (
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
+CLIENT_HEADER_VALUE = "1"
+
 page_router = APIRouter(tags=["vision"])
 router = APIRouter(prefix="/api/vision", tags=["vision"])
 
@@ -27,7 +29,12 @@ async def vision_monitor_page():
     return FileResponse(STATIC_DIR / "vision_monitor.html")
 
 
-@router.post("/start", response_model=VisionRunStatus)
+async def require_miku_client(x_miku_client: Optional[str] = Header(default=None)):
+    if x_miku_client != CLIENT_HEADER_VALUE:
+        raise HTTPException(status_code=403, detail="X-Miku-Client 헤더가 필요합니다.")
+
+
+@router.post("/start", response_model=VisionRunStatus, dependencies=[Depends(require_miku_client)])
 async def vision_start(camera_index: Optional[int] = None):
     service = get_vision_service()
     try:
@@ -37,14 +44,14 @@ async def vision_start(camera_index: Optional[int] = None):
     return VisionRunStatus(running=service.is_running, camera_index=service.camera_index)
 
 
-@router.post("/stop", response_model=VisionRunStatus)
+@router.post("/stop", response_model=VisionRunStatus, dependencies=[Depends(require_miku_client)])
 async def vision_stop():
     service = get_vision_service()
     await asyncio.to_thread(service.stop)
     return VisionRunStatus(running=service.is_running, camera_index=service.camera_index)
 
 
-@router.get("/cameras", response_model=VisionCamerasResponse)
+@router.post("/cameras", response_model=VisionCamerasResponse, dependencies=[Depends(require_miku_client)])
 async def vision_cameras():
     service = get_vision_service()
     was_running = service.is_running
@@ -53,7 +60,14 @@ async def vision_cameras():
             status_code=503,
             detail="캡처 스레드가 아직 종료되지 않아 카메라를 훑을 수 없습니다. 잠시 후 다시 시도하세요.",
         )
-    cameras = await asyncio.to_thread(probe_cameras)
+    try:
+        cameras = await asyncio.to_thread(probe_cameras)
+    finally:
+        if was_running:
+            try:
+                await asyncio.to_thread(service.start)
+            except VisionServiceError:
+                pass
     return VisionCamerasResponse(
         cameras=cameras,
         was_running=was_running,

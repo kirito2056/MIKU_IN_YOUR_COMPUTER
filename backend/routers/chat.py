@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import logging
 from threading import Event, Thread
 
@@ -31,12 +32,12 @@ def _with_vision_context(user_message: str) -> str:
     return f"현재 시각 맥락: {ctx}\n\n{user_message}"
 
 
-def get_loaded_llm(request: Request):
+async def get_loaded_llm(request: Request):
     llm_service = request.app.state.llm_service
-    if llm_service is None or not llm_service._is_loaded:
+    if llm_service is None or not await asyncio.to_thread(llm_service.is_available):
         raise HTTPException(
             status_code=503,
-            detail="모델이 로드되지 않았습니다. 서버 로그를 확인하세요."
+            detail="모델이 로드되지 않았거나 llama-server에 연결할 수 없습니다. 서버 로그를 확인하세요."
         )
     return llm_service
 
@@ -86,7 +87,7 @@ async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm
 
 async def _stream_tts_over_ws(websocket: WebSocket, text: str) -> None:
     tts_service = websocket.app.state.tts_service
-    if tts_service is None or not tts_service.is_configured():
+    if tts_service is None or not await asyncio.to_thread(tts_service.is_configured):
         await websocket.send_json({
             "type": "tts_error",
             "message": "TTS가 설정되지 않았습니다.",
@@ -193,7 +194,7 @@ async def _stream_llm_over_ws(
 async def websocket_endpoint(websocket: WebSocket):
     origin = websocket.headers.get("origin")
     allowed = getattr(websocket.app.state, "allowed_origins", [])
-    if origin is not None and origin not in allowed:
+    if origin is None or origin not in allowed:
         await websocket.close(code=1008)
         return
     await websocket.accept()
@@ -210,7 +211,17 @@ async def websocket_endpoint(websocket: WebSocket):
     conversation = None
     try:
         while True:
-            data = await websocket.receive_json()
+            raw = await websocket.receive_text()
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                await websocket.send_json({
+                    "type": "error",
+                    "message": "JSON 객체 형식의 메시지만 받습니다."
+                })
+                continue
             msg_type = data.get("type")
 
             if msg_type == "chat":
@@ -220,6 +231,13 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_json({
                         "type": "error",
                         "message": "메시지가 비어있습니다."
+                    })
+                    continue
+
+                if not await asyncio.to_thread(llm_service.is_available):
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": "llama-server에 연결할 수 없습니다."
                     })
                     continue
 
@@ -308,7 +326,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     })
 
             elif msg_type == "tts":
-                text = data.get("text", "").strip()
+                text = data.get("text")
+                text = text.strip() if isinstance(text, str) else ""
                 if not text:
                     await websocket.send_json({
                         "type": "error",

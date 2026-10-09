@@ -14,13 +14,13 @@ async def tts_health(request: Request):
     tts_service = request.app.state.tts_service
     if tts_service is None:
         return {"configured": False, "api_reachable": False, "ready": False}
-    return tts_service.health_status()
+    return await asyncio.to_thread(tts_service.health_status)
 
 
 @router.post("/synthesize")
 async def tts_synthesize(request: Request, body: TTSRequest):
     tts_service = request.app.state.tts_service
-    if tts_service is None or not tts_service.is_configured():
+    if tts_service is None or not await asyncio.to_thread(tts_service.is_configured):
         raise HTTPException(
             status_code=503,
             detail="TTS가 설정되지 않았습니다. TTS_REF_WAV_PATH 또는 sliced.list 확인.",

@@ -5,25 +5,29 @@
 서버: `python main.py` → `http://127.0.0.1:8000`. 아래 §1~§5는 계획(미구현) 명세다.
 
 ### 보안
-- 인증 헤더 없음. CORS·WebSocket 모두 **Origin 허용 목록**으로만 검사 (`ALLOWED_ORIGINS`, 비우면 `localhost/127.0.0.1:5173·8000`, `file://`, `null`).
-- 허용 목록에 없는 Origin의 WS 연결은 1008로 닫는다. Origin 헤더가 없으면 통과.
+- 인증 헤더 없음. CORS·WebSocket 모두 **Origin 허용 목록**으로 검사 (`ALLOWED_ORIGINS`, 비우면 `http://localhost:5173`, `http://127.0.0.1:5173`, `app://miku`).
+- WS 연결은 Origin 헤더가 없거나 허용 목록에 없으면 1008로 닫는다.
+- `Host` 헤더는 `127.0.0.1`·`localhost`만 받는다 (`TrustedHostMiddleware`, 그 외 400). DNS 리바인딩 차단용.
+- 비전 제어(`POST /api/vision/start|stop|cameras`)는 `X-Miku-Client: 1` 헤더가 없으면 403. 커스텀 헤더라 다른 출처에서는 CORS 프리플라이트를 통과해야만 보낼 수 있다.
 
 ### REST
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET | `/` | 서버 상태 (`model_loaded`, `tts_ready`, `platform`) |
-| GET | `/health` | 헬스체크 (`model_loaded`, `tts` 상태) |
-| POST | `/api/chat` | 텍스트 대화. Body `ChatRequest`: `message`(1~2000자), `max_new_tokens`(200), `temperature`(0.7), `top_p`(0.9), `use_vision`(true), `use_memory`(true) → `{response, model_loaded}`. REST는 공용 대화 하나를 쓴다 |
-| GET | `/api/tts/health` | GPT-SoVITS 설정·연결 상태 (`configured`, `api_reachable`, `ready`) |
-| POST | `/api/tts/synthesize` | `{text}` → 음성 스트림. 미설정 시 503 |
-| POST | `/api/vision/start` | 웹캠 분석(Eye1) 시작 |
-| POST | `/api/vision/stop` | 웹캠 분석 중지 |
-| GET | `/api/vision/cameras` | 사용 가능한 카메라 목록 |
+| GET | `/health` | 헬스체크 (`model_loaded`: 요청마다 llama-server `/health`를 다시 확인, `tts` 상태) |
+| POST | `/api/chat` | 텍스트 대화. Body `ChatRequest`: `message`(1~2000자), `max_new_tokens`(200), `temperature`(0.7), `top_p`(0.9), `use_vision`(true), `use_memory`(true) → `{response, model_loaded}`. REST는 공용 대화 하나를 쓴다. llama-server가 내려가 있으면 503 |
+| GET | `/api/tts/health` | GPT-SoVITS 설정·연결 상태 (`configured`, `api_reachable`, `ready`). 결과는 5초 캐시 |
+| POST | `/api/tts/synthesize` | `{text}`(1~2000자) → 음성 스트림. 미설정 시 503 |
+| POST | `/api/vision/start` | 웹캠 분석(Eye1) 시작 (`?camera_index=`). `X-Miku-Client: 1` 필요 |
+| POST | `/api/vision/stop` | 웹캠 분석 중지. `X-Miku-Client: 1` 필요 |
+| POST | `/api/vision/cameras` | 캡처를 잠시 멈추고 카메라를 훑어 목록 반환, 실행 중이었으면 다시 시작. `X-Miku-Client: 1` 필요 |
 | GET | `/api/vision/preview` | 분석 프레임 MJPEG 스트림 |
 | GET | `/api/vision/state` | 최신 Eye1 분석 결과 |
 | GET | `/vision` | 비전 모니터 페이지 (`static/vision_monitor.html`) |
 
 ### WebSocket `/ws/chat`
+메시지는 JSON 객체 텍스트여야 한다. 파싱 실패·객체가 아닌 값이면 `error`를 보내고 연결은 유지한다.
+
 연결마다 독립된 `Conversation`(L1 단기기억·세션)을 연다. 재연결하면 새 대화로 시작하며 이전 L1은 복원되지 않는다 (장기 기억은 DB에서 회상).
 
 클라이언트 → 서버
@@ -41,7 +45,7 @@
 | `audio_start`(`format: ogg`) / `audio_chunk` / `audio_end` | TTS 오디오 base64 청크 |
 | `tts_error`(`message`) | TTS 실패 |
 | `pong` | `ping` 응답 |
-| `error`(`message`) | 모델 미로드·빈 메시지·파라미터 오류·생성 실패 |
+| `error`(`message`) | 모델 미로드·llama-server 연결 불가·잘못된 JSON·빈 메시지·파라미터 오류·생성 실패 |
 
 재연결은 프론트엔드가 담당: 횟수 제한 없이 지수 백오프 1초 → 최대 30초 (`frontend/src/config.ts`, `useChatWebSocket.ts`).
 
