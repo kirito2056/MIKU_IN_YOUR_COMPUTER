@@ -31,6 +31,7 @@ backend/models/
 *.bin
 *.pt
 *.onnx
+frontend/public/models/miku_v2.vrm
 
 # Voice / TTS training data (audio files)
 voice/**/*.wav
@@ -39,12 +40,15 @@ voice/**/*.opus
 voice/**/*.mp3
 voice/**/*.flac
 voice/**/*.m4a
+voice/datasets/
 
 # AI Datasets
 backend/finetuning/datasets/*.json
+!backend/finetuning/datasets/custom_miku_example.json
 
 # Training outputs & external clones
 backend/outputs/
+/output/
 llama.cpp/
 
 # Regression eval raw outputs (curated copies live in docs/changelog/evals/)

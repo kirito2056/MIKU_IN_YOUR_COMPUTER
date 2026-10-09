@@ -1,0 +1,14 @@
+[
+  {
+    "messages": [
+      { "role": "user", "content": "사용자가 하는 말 (예: 오늘 날씨 어때?)" },
+      { "role": "assistant", "content": "미쿠가 이렇게 답하는 예시 (성격에 맞게 작성)" }
+    ]
+  },
+  {
+    "messages": [
+      { "role": "user", "content": "또 다른 질문이나 말" },
+      { "role": "assistant", "content": "미쿠 답변" }
+    ]
+  }
+]
