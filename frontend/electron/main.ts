@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, net, protocol, screen } from 'electron';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
+import { getForegroundWindowRect } from './foregroundWindow';
 
 const isDev =
   process.env.MIKU_DEV === '1' ||
@@ -12,6 +13,11 @@ const APP_HOST = 'miku';
 const APP_INDEX_URL = `${APP_SCHEME}://${APP_HOST}/index.html`;
 const DIST_DIR = path.resolve(__dirname, '..');
 const CLICK_THROUGH_CHANNEL = 'miku:set-click-through';
+const PERCH_TARGET_CHANNEL = 'miku:perch-target';
+const PERCH_POLL_MS = 150;
+
+type PerchTarget = { id: string; left: number; top: number; right: number };
+let currentPerchTarget: PerchTarget | null = null;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -96,7 +102,53 @@ function createWindow() {
   });
 
   win.loadURL(isDev ? DEV_SERVER_URL : APP_INDEX_URL);
+  watchPerchTarget(win);
 }
+
+function moveToDisplay(win: BrowserWindow, display: Electron.Display) {
+  const area = display.workArea;
+  const sameBounds = (b: Electron.Rectangle) =>
+    b.x === area.x && b.y === area.y && b.width === area.width && b.height === area.height;
+  if (sameBounds(win.getBounds())) return;
+  win.setBounds(area);
+  if (!sameBounds(win.getBounds())) win.setBounds(area);
+}
+
+function watchPerchTarget(win: BrowserWindow) {
+  if (process.platform !== 'win32') return;
+  const ownHwnd = win.getNativeWindowHandle().readBigUInt64LE(0);
+  let last = '';
+  const timer = setInterval(() => {
+    if (win.isDestroyed()) return;
+    const found = getForegroundWindowRect(ownHwnd);
+    if (found === 'self') return;
+    let target: PerchTarget | null = null;
+    if (found) {
+      const dip = screen.screenToDipRect(null, {
+        x: found.left,
+        y: found.top,
+        width: found.right - found.left,
+        height: found.bottom - found.top,
+      });
+      moveToDisplay(win, screen.getDisplayMatching(dip));
+      const bounds = win.getBounds();
+      const left = dip.x - bounds.x;
+      const top = dip.y - bounds.y;
+      const right = left + dip.width;
+      if (right > 0 && left < bounds.width && top >= 0 && top < bounds.height) {
+        target = { id: found.id, left: Math.round(left), top: Math.round(top), right: Math.round(right) };
+      }
+    }
+    const serialized = JSON.stringify(target);
+    if (serialized === last) return;
+    last = serialized;
+    currentPerchTarget = target;
+    win.webContents.send(PERCH_TARGET_CHANNEL, target);
+  }, PERCH_POLL_MS);
+  win.on('closed', () => clearInterval(timer));
+}
+
+ipcMain.handle(PERCH_TARGET_CHANNEL, () => currentPerchTarget);
 
 ipcMain.on(CLICK_THROUGH_CHANNEL, (event, ignore: unknown) => {
   if (typeof ignore !== 'boolean') return;
