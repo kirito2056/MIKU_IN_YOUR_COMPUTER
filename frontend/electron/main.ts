@@ -73,6 +73,7 @@ function createWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     hasShadow: false,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -84,6 +85,8 @@ function createWindow() {
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
   });
+
+  win.once('ready-to-show', () => win.showInactive());
 
   const keepOnTop = () => win.setAlwaysOnTop(true, 'screen-saver');
   keepOnTop();

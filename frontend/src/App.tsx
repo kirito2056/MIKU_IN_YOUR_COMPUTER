@@ -8,6 +8,7 @@ const PERCH_SCALE = 0.5
 const PERCH_ANCHOR = 0.8
 const PERCH_EDGE_MARGIN = 60
 const PERCH_FOLLOW_MS = 150
+const PERCH_FADE_MS = 180
 
 function ModelLoadingFallback() {
   return (
@@ -54,15 +55,53 @@ function useViewportHeight() {
   return height
 }
 
-function modelBoxStyle(target: PerchTarget | null, follow: boolean, viewportHeight: number): CSSProperties {
+function perchSpot(target: PerchTarget | null, viewportHeight: number): PerchTarget | null {
+  const perchHeight = Math.min(1440, viewportHeight) * PERCH_SCALE
+  return target && target.top >= perchHeight * HEAD_FROM_BOTTOM ? target : null
+}
+
+function useFadedPerchSpot(target: PerchTarget | null, viewportHeight: number) {
+  const spot = perchSpot(target, viewportHeight)
+  const spotId = spot?.id ?? null
+  const [shown, setShown] = useState<PerchTarget | null>(null)
+  const [visible, setVisible] = useState(true)
+  const shownId = useRef<string | null>(null)
+  const latestSpot = useRef(spot)
+  latestSpot.current = spot
+
+  useEffect(() => {
+    if (spotId === shownId.current) {
+      setVisible(true)
+      return
+    }
+    setVisible(false)
+    const timer = setTimeout(() => {
+      shownId.current = spotId
+      setShown(latestSpot.current)
+      setVisible(true)
+    }, PERCH_FADE_MS)
+    return () => clearTimeout(timer)
+  }, [spotId])
+
+  useEffect(() => {
+    if (spotId === shownId.current) setShown(spot)
+  }, [spot, spotId])
+
+  return { spot: shown, visible }
+}
+
+function modelBoxStyle(target: PerchTarget | null, follow: boolean, visible: boolean, viewportHeight: number): CSSProperties {
   const homeHeight = Math.min(1440, viewportHeight)
   const perchHeight = homeHeight * PERCH_SCALE
-  if (!target || target.top < perchHeight * HEAD_FROM_BOTTOM) {
+  const fade = `opacity ${PERCH_FADE_MS}ms ease`
+  if (!target) {
     return {
       right: '440px',
       bottom: 0,
       width: homeHeight * 2 / 3,
       height: homeHeight,
+      opacity: visible ? 1 : 0,
+      transition: fade,
     }
   }
   const span = target.right - target.left
@@ -74,7 +113,8 @@ function modelBoxStyle(target: PerchTarget | null, follow: boolean, viewportHeig
     top: target.top + perchHeight * FEET_FROM_BOTTOM - perchHeight,
     width,
     height: perchHeight,
-    transition: follow ? `left ${PERCH_FOLLOW_MS}ms linear, top ${PERCH_FOLLOW_MS}ms linear` : undefined,
+    opacity: visible ? 1 : 0,
+    transition: follow ? `left ${PERCH_FOLLOW_MS}ms linear, top ${PERCH_FOLLOW_MS}ms linear, ${fade}` : fade,
   }
 }
 
@@ -82,11 +122,12 @@ function App() {
   const [currentMotion, setCurrentMotion] = useState<string | null>(null)
   const perchTarget = usePerchTarget()
   const viewportHeight = useViewportHeight()
-  const prevPerchId = useRef<string | null>(null)
-  const followSameTarget = perchTarget !== null && perchTarget.id === prevPerchId.current
+  const { spot, visible } = useFadedPerchSpot(perchTarget, viewportHeight)
+  const prevSpotId = useRef<string | null>(null)
+  const followSameSpot = spot !== null && spot.id === prevSpotId.current
   useEffect(() => {
-    prevPerchId.current = perchTarget?.id ?? null
-  }, [perchTarget])
+    prevSpotId.current = spot?.id ?? null
+  }, [spot])
 
   return (
     <div style={{
@@ -97,7 +138,7 @@ function App() {
     }}>
       <div style={{
         position: 'absolute',
-        ...modelBoxStyle(perchTarget, followSameTarget, viewportHeight),
+        ...modelBoxStyle(spot, followSameSpot, visible, viewportHeight),
         boxSizing: 'border-box',
         pointerEvents: 'auto',
       }}>
