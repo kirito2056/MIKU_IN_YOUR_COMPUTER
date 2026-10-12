@@ -21,6 +21,16 @@ const BLEND_SEC = 0.8
 const REST_MIN_SEC = 8
 const REST_MAX_SEC = 20
 const LOOK_AT_PROXY_NAME = 'lookAtQuaternionProxy'
+const LOOK_PLANE_Z = 0.6
+const CURSOR_HOLD_SEC = 2
+const LOOK_FOLLOW_RATE = 8
+const HEAD_FOLLOW_RATIO = 0.3
+const HEAD_FOLLOW_RATE = 3
+const HEAD_MAX_YAW_RAD = THREE.MathUtils.degToRad(15)
+const HEAD_MAX_PITCH_RAD = THREE.MathUtils.degToRad(10)
+const LID_DOWN_START_DEG = 5
+const LID_DOWN_FULL_DEG = 45
+const LID_DOWN_MAX = 0.3
 const MAX_MOTION_LOAD_FAILURES = 3
 
 type MotionRequest = { index: number; group: MotionGroup }
@@ -93,8 +103,11 @@ function useIdleBlend(
   const blend = useRef(0)
   const blendTarget = useRef(0)
   const hipsRest = useRef<THREE.Vector3 | null>(null)
+  const headYaw = useRef(0)
+  const headPitch = useRef(0)
   const temp = useRef({
     euler: new THREE.Euler(),
+    follow: new THREE.Quaternion(),
     idle: new THREE.Quaternion(),
     motion: new THREE.Quaternion(),
     position: new THREE.Vector3(),
@@ -156,6 +169,29 @@ function useIdleBlend(
       if (w <= 0) hips.position.copy(hipsRest.current)
       else hips.position.lerpVectors(hipsRest.current, position.copy(hips.position), w)
     }
+
+    const head = humanoid.getNormalizedBoneNode(VRMHumanBoneName.Head)
+    if (head && vrm.lookAt) {
+      const follow = 1 - Math.exp(-delta * HEAD_FOLLOW_RATE)
+      const yawGoal = THREE.MathUtils.clamp(
+        HEAD_FOLLOW_RATIO * (THREE.MathUtils.degToRad(vrm.lookAt.yaw) + headYaw.current),
+        -HEAD_MAX_YAW_RAD,
+        HEAD_MAX_YAW_RAD,
+      )
+      const pitchGoal = THREE.MathUtils.clamp(
+        HEAD_FOLLOW_RATIO * (THREE.MathUtils.degToRad(vrm.lookAt.pitch) + headPitch.current),
+        -HEAD_MAX_PITCH_RAD,
+        HEAD_MAX_PITCH_RAD,
+      )
+      headYaw.current += (yawGoal - headYaw.current) * follow
+      headPitch.current += (pitchGoal - headPitch.current) * follow
+      const followQuat = temp.current.follow.setFromEuler(euler.set(headPitch.current, headYaw.current, 0))
+      if (vrm0) {
+        followQuat.x = -followQuat.x
+        followQuat.z = -followQuat.z
+      }
+      head.quaternion.multiply(followQuat)
+    }
   })
 
   return blendTarget
@@ -184,35 +220,34 @@ async function loadVRMAnimation(url: string): Promise<VRMAnimation> {
 
 function useLookAtTarget() {
   const { camera, size, gl } = useThree()
-  const mouseRef = useRef<{ x: number; y: number } | null>(null)
+  const mouseRef = useRef<{ x: number; y: number; at: number } | null>(null)
   const ndc = useRef(new THREE.Vector2())
   const targetRef = useRef(new THREE.Object3D())
   const raycaster = useRef(new THREE.Raycaster())
-  const plane = useRef(new THREE.Plane(new THREE.Vector3(0, 0, -1), 0))
-  const intersect = useRef(new THREE.Vector3())
+  const plane = useRef(new THREE.Plane(new THREE.Vector3(0, 0, -1), LOOK_PLANE_Z))
+  const desired = useRef(new THREE.Vector3())
 
   useEffect(() => {
     const canvas = gl.domElement
     const onMove = (e: MouseEvent) => {
       const rect = canvas.getBoundingClientRect()
-      const x = e.clientX - rect.left
-      const y = e.clientY - rect.top
-      if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
-        mouseRef.current = { x, y }
-      }
+      mouseRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top, at: performance.now() }
     }
     window.addEventListener('pointermove', onMove)
     return () => window.removeEventListener('pointermove', onMove)
   }, [gl.domElement])
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     if (!size?.width || !size?.height) return
-    const { x: px, y: py } = mouseRef.current ?? { x: size.width / 2, y: size.height / 2 }
-    ndc.current.set((px / size.width) * 2 - 1, -(py / size.height) * 2 + 1)
-    raycaster.current.setFromCamera(ndc.current, camera)
-    if (raycaster.current.ray.intersectPlane(plane.current, intersect.current)) {
-      targetRef.current.position.copy(intersect.current)
+    const mouse = mouseRef.current
+    const followCursor = mouse && performance.now() - mouse.at < CURSOR_HOLD_SEC * 1000
+    desired.current.copy(camera.position)
+    if (followCursor) {
+      ndc.current.set((mouse.x / size.width) * 2 - 1, -(mouse.y / size.height) * 2 + 1)
+      raycaster.current.setFromCamera(ndc.current, camera)
+      raycaster.current.ray.intersectPlane(plane.current, desired.current)
     }
+    targetRef.current.position.lerp(desired.current, 1 - Math.exp(-delta * LOOK_FOLLOW_RATE))
   })
 
   return targetRef.current
@@ -225,6 +260,10 @@ function useIdleBlink(vrm: VRM | null) {
   useFrame((_, delta) => {
     if (!vrm?.expressionManager) return
     const em = vrm.expressionManager
+    const pitch = vrm.lookAt?.pitch ?? 0
+    const lidBase =
+      LID_DOWN_MAX *
+      THREE.MathUtils.clamp((pitch - LID_DOWN_START_DEG) / (LID_DOWN_FULL_DEG - LID_DOWN_START_DEG), 0, 1)
 
     if (isBlinking.current) {
       const current = em.getValue(VRMExpressionPresetName.Blink) ?? 0
@@ -240,9 +279,8 @@ function useIdleBlink(vrm: VRM | null) {
         isBlinking.current = true
       } else {
         const current = em.getValue(VRMExpressionPresetName.Blink) ?? 0
-        if (current > 0) {
-          em.setValue(VRMExpressionPresetName.Blink, Math.max(0, current - delta * 10))
-        }
+        const next = current > lidBase ? Math.max(lidBase, current - delta * 10) : Math.min(lidBase, current + delta * 2)
+        em.setValue(VRMExpressionPresetName.Blink, next)
       }
     }
   })
