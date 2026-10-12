@@ -36,7 +36,7 @@ def build_filelist(args: argparse.Namespace, opt_dir: Path) -> Path:
     for line in Path(args.manifest).read_text(encoding="utf-8").splitlines():
         if "|" not in line:
             continue
-        path, text = line.split("|", 1)
+        path, text = line.split("|")[:2]
         text = text.strip()
         if not text or not Path(path).exists():
             dropped += 1
@@ -117,7 +117,7 @@ def train_s1(args: argparse.Namespace, opt_dir: Path) -> None:
     config = opt_dir / "tmp_s1.yaml"
     config.write_text(yaml.dump(data, default_flow_style=False), encoding="utf-8")
     subprocess.run(
-        [sys.executable, "GPT_SoVITS/s1_train.py", "--config_file", str(config)],
+        [sys.executable, str(Path(__file__).with_name("sovits_v3_s1_single_gpu.py")), "GPT_SoVITS/s1_train.py", "--config_file", str(config)],
         cwd=SOVITS_ROOT,
         env={**os.environ, "PYTHONPATH": PYTHONPATH, "_CUDA_VISIBLE_DEVICES": "0", "hz": "25hz", "version": "v3"},
         check=True,
