@@ -22,8 +22,8 @@ LANGUAGE_ALIASES = {
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("-s", "--sovits", default="SoVITS_weights_v3/MIKU_e3_s117_l32.pth")
-    parser.add_argument("-g", "--gpt", default="GPT_weights_v3/MIKU-e15.ckpt")
+    parser.add_argument("-s", "--sovits", default="SoVITS_weights_v3/miku_pjsk_e4_s3532_l32.pth")
+    parser.add_argument("-g", "--gpt", default="GPT_weights_v3/miku_pjsk-e10.ckpt")
     parser.add_argument("-a", "--host", default="127.0.0.1")
     parser.add_argument("-p", "--port", type=int, default=9880)
     parser.add_argument("--sample-steps", type=int, default=32)
