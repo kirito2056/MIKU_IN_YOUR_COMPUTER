@@ -33,7 +33,7 @@ export const MOTIONS: Motion[] = [
   {
     file: 'VRMA_04.vrma',
     name: 'gesture_right_wide',
-    description: '제자리에서 오른팔을 크게 들어 손짓한다',
+    description: '다리를 모으고 오른손을 얼굴 옆으로 들어 손가락 총을 쏜다',
     groups: ['idle', 'talk'],
     inPlace: true,
   },
@@ -46,8 +46,8 @@ export const MOTIONS: Motion[] = [
   },
   {
     file: 'VRMA_06.vrma',
-    name: 'step_gesture_left',
-    description: '발을 옮기며 왼팔로 손짓한다',
+    name: 'hand_on_hip',
+    description: '왼손을 허리에 얹고 몸을 살짝 틀며 발을 벌려 선다',
     groups: ['idle', 'talk'],
     inPlace: false,
   },
