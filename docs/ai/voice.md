@@ -50,3 +50,17 @@ venv\Scripts\python.exe -m pip install -r freeze.txt
 - `pyopenjtalk`는 3.10용 wheel이 없어서 `pyopenjtalk-plus`(같은 모듈명)로 대체한다.
 - 버전 조정: `numpy==1.26.4`, `numba==0.60.0`, `librosa==0.10.2`, `ffmpy==0.3.2`, `sympy>=1.13.3`, `fast_langdetect>=0.3.1`. freeze 설치가 torch를 내리면 cu128 torch를 `--no-deps`로 다시 깐다.
 - GPT_SoVITS 코드가 `fast_langdetect.infer`(0.3 이상)를 쓰고, BigVGAN이 자기 폴더를 `sys.path`에 요구한다. 스크립트에서 BigVGAN 경로를 추가해 둔다.
+### 4.2 TTS 학습 (프로세카 미쿠 음성)
+
+데이터는 프로세카 유닛·이벤트 스토리의 미쿠 단독 대사다 (`backend/scripts/pjsk/`). 4,009개 중 1~12초인 3,528개를 쓰고, 유닛 미쿠 6종을 전부 섞는다.
+
+```powershell
+backend\models\GPT-SoVITS-v3\venv\Scripts\python.exe backend\scripts\sovits_v3_train.py --manifest voice\datasets\pjsk_miku\story\manifest.list --exp-name miku_pjsk
+```
+- `--steps`는 기본이 `prep,1a,1b,1c,s2,s1`. 전처리가 끝났으면 `--steps s2,s1`.
+- 매니페스트는 `경로|대사` 또는 `경로|대사|유닛`. 세 번째 칸은 무시한다.
+- 결과: SoVITS `SoVITS_weights_v3/miku_pjsk_e{1..4}_*.pth`, GPT `GPT_weights_v3/miku_pjsk-e{1..10}.ckpt`. 중간 산출물은 `logs/miku_pjsk/`.
+- 소요 (RTX 5080): s2 4에폭 약 15분 (에폭당 883스텝, 4~5it/s), s1 10에폭 약 5분.
+- 음소열의 `UNK`는 억양구 경계 `#`가 기호 목록에 없어서 생긴다. 추론도 똑같이 처리하므로 무시한다.
+
+**s1을 DDP 없이 돌리는 이유**: venv의 torch 2.10(Windows, cu128)은 gloo를 libuv 없이 빌드했고 TCP 전송도 없다. `USE_LIBUV=0`이면 `makeDeviceForHostname(): unsupported gloo device`, 켜면 "built without libuv support"로 실패해서 `s1_train.py`의 `DDPStrategy`가 초기화되지 않는다. GPU가 한 장이라 `sovits_v3_s1_single_gpu.py`가 `DDPStrategy`를 `SingleDeviceStrategy`로, `bucket_sampler`가 부르는 `dist.get_world_size`/`get_rank`를 1/0으로 바꿔 끼운 뒤 `s1_train.py`를 실행한다. 원본 코드는 건드리지 않는다.
