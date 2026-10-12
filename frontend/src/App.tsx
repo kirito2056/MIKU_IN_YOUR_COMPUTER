@@ -144,7 +144,7 @@ function App() {
       }}>
         <ErrorBoundary fallback={(error) => <ModelErrorFallback error={error} />}>
           <Suspense fallback={<ModelLoadingFallback />}>
-            <Scene3D onMotionSelect={setCurrentMotion} />
+            <Scene3D onMotionSelect={setCurrentMotion} perched={spot !== null} />
           </Suspense>
         </ErrorBoundary>
       </div>

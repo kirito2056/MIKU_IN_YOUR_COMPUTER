@@ -1,50 +1,165 @@
 import { useRef, useEffect, useState } from 'react'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { VRMLoaderPlugin, VRMExpressionPresetName, VRMHumanBoneName } from '@pixiv/three-vrm'
+import { VRMLoaderPlugin, VRMExpressionPresetName, VRMHumanBoneList, VRMHumanBoneName } from '@pixiv/three-vrm'
 import {
   VRMAnimationLoaderPlugin,
   VRMLookAtQuaternionProxy,
   createVRMAnimationClip,
   type VRMAnimation,
 } from '@pixiv/three-vrm-animation'
-import type { VRM, VRMPose } from '@pixiv/three-vrm'
+import type { VRM } from '@pixiv/three-vrm'
 import * as THREE from 'three'
 import { useAvatarStore } from '../stores/avatarStore'
+import { MOTIONS, pickMotion, type MotionGroup } from '../motions'
 
 const ASSET_BASE = import.meta.env.BASE_URL
 const VRM_PATH = `${ASSET_BASE}models/miku_v1.vrm`
 const VRMA_ENABLED = true
-const MOTION_COUNT = 7
-const MOTIONS = Array.from(
-  { length: MOTION_COUNT },
-  (_, i) => `VRMA_${String(i + 1).padStart(2, '0')}.vrma`,
-)
-const TALK_MOTION_INDICES = [1, 2, 3, 4]
 const CROSSFADE_SEC = 0.5
+const BLEND_SEC = 0.8
+const REST_MIN_SEC = 8
+const REST_MAX_SEC = 20
 const LOOK_AT_PROXY_NAME = 'lookAtQuaternionProxy'
 const MAX_MOTION_LOAD_FAILURES = 3
 
-function randomIndexExcept(count: number, except: number) {
-  if (count <= 1) return 0
-  let next = Math.floor(Math.random() * count)
-  while (next === except) {
-    next = Math.floor(Math.random() * count)
+type MotionRequest = { index: number; group: MotionGroup }
+
+const ARM_DOWN_RAD = THREE.MathUtils.degToRad(72)
+const ARM_FORWARD_RAD = THREE.MathUtils.degToRad(4)
+const ELBOW_BEND_RAD = THREE.MathUtils.degToRad(20)
+
+type BoneEuler = [number, number, number]
+
+const FINGERS = [
+  { name: 'Index', curl: 0.26 },
+  { name: 'Middle', curl: 0.36 },
+  { name: 'Ring', curl: 0.47 },
+  { name: 'Little', curl: 0.57 },
+] as const
+const FINGER_JOINTS = [
+  { name: 'Proximal', scale: 1 },
+  { name: 'Intermediate', scale: 1.2 },
+  { name: 'Distal', scale: 0.8 },
+] as const
+
+function fingerEulers(wave: (period: number, phase?: number) => number) {
+  const eulers: Partial<Record<VRMHumanBoneName, BoneEuler>> = {}
+  for (const [side, sign, phase] of [['left', -1, 0], ['right', 1, 1.7]] as const) {
+    FINGERS.forEach((finger, i) => {
+      const curl = finger.curl + 0.07 * wave(3.5, phase + i * 0.6)
+      for (const joint of FINGER_JOINTS) {
+        eulers[`${side}${finger.name}${joint.name}` as VRMHumanBoneName] = [0, 0, sign * curl * joint.scale]
+      }
+    })
+    const thumb = 0.16 + 0.04 * wave(4, phase + 0.3)
+    eulers[`${side}ThumbProximal` as VRMHumanBoneName] = [0, 0, sign * thumb]
+    eulers[`${side}ThumbDistal` as VRMHumanBoneName] = [0, 0, sign * thumb]
   }
-  return next
+  return eulers
 }
 
-function createNaturalStandPose(): Partial<VRMPose> {
-  const q = (x: number, y: number, z: number, angle: number) =>
-    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z), angle).toArray() as [number, number, number, number]
+function idleEulers(t: number): Partial<Record<VRMHumanBoneName, BoneEuler>> {
+  const wave = (period: number, phase = 0) => Math.sin((2 * Math.PI * t) / period + phase)
+  const breath = wave(4)
+  const sway = wave(7)
+  const drift = wave(11, 1.3)
+  const nod = wave(9, 0.7)
 
   return {
-    [VRMHumanBoneName.LeftUpperArm]: { rotation: q(0, 0, 1, -Math.PI / 2) },
-    [VRMHumanBoneName.RightUpperArm]: { rotation: q(0, 0, 1, Math.PI / 2) },
+    ...fingerEulers(wave),
+    [VRMHumanBoneName.Spine]: [0.01 * breath, 0.02 * drift, 0.03 * sway],
+    [VRMHumanBoneName.Chest]: [-0.02 * breath, 0.01 * drift, 0.02 * sway],
+    [VRMHumanBoneName.UpperChest]: [-0.015 * breath, 0, 0],
+    [VRMHumanBoneName.Neck]: [0.01 * nod, 0.02 * drift, -0.025 * sway],
+    [VRMHumanBoneName.Head]: [0.02 * nod, 0.03 * drift, 0.03 * wave(13, 2)],
+    [VRMHumanBoneName.LeftShoulder]: [0, 0, 0.03 * breath],
+    [VRMHumanBoneName.RightShoulder]: [0, 0, -0.03 * breath],
+    [VRMHumanBoneName.LeftUpperArm]: [-ARM_FORWARD_RAD + 0.05 * wave(6, 0.4), 0, -ARM_DOWN_RAD + 0.03 * breath],
+    [VRMHumanBoneName.RightUpperArm]: [-ARM_FORWARD_RAD + 0.05 * wave(6, 2.2), 0, ARM_DOWN_RAD - 0.03 * breath],
+    [VRMHumanBoneName.LeftLowerArm]: [0, -ELBOW_BEND_RAD - 0.1 * wave(5, 0.9), 0],
+    [VRMHumanBoneName.RightLowerArm]: [0, ELBOW_BEND_RAD + 0.1 * wave(5, 2.6), 0],
+    [VRMHumanBoneName.LeftHand]: [0.06 * wave(4.5, 1.5), 0, 0.08 * wave(5.5, 0.3)],
+    [VRMHumanBoneName.RightHand]: [0.06 * wave(4.5, 3.1), 0, -0.08 * wave(5.5, 1.9)],
   }
 }
 
-const NATURAL_STAND_POSE = createNaturalStandPose()
+function useIdleBlend(
+  vrm: VRM | null,
+  mixerRef: React.MutableRefObject<THREE.AnimationMixer | null>,
+  currentActionRef: React.MutableRefObject<THREE.AnimationAction | null>,
+) {
+  const time = useRef(0)
+  const blend = useRef(0)
+  const blendTarget = useRef(0)
+  const hipsRest = useRef<THREE.Vector3 | null>(null)
+  const temp = useRef({
+    euler: new THREE.Euler(),
+    idle: new THREE.Quaternion(),
+    motion: new THREE.Quaternion(),
+    position: new THREE.Vector3(),
+  })
+
+  useFrame((_, delta) => {
+    const humanoid = vrm?.humanoid
+    if (!humanoid) return
+    const hips = humanoid.getNormalizedBoneNode(VRMHumanBoneName.Hips)
+    if (hips && !hipsRest.current) hipsRest.current = hips.position.clone()
+
+    const mixer = mixerRef.current
+    const action = currentActionRef.current
+    if (action && (!mixer || (blendTarget.current === 0 && blend.current === 0))) {
+      if (mixer) {
+        const clip = action.getClip()
+        action.stop()
+        mixer.uncacheAction(clip)
+        mixer.uncacheClip(clip)
+      }
+      currentActionRef.current = null
+    }
+    try {
+      mixer?.update(delta)
+    } catch (e) {
+      console.error('[MikuModel] mixer 에러:', e)
+      mixerRef.current = null
+      blendTarget.current = 0
+      blend.current = 0
+    }
+
+    time.current += delta
+    const step = delta / BLEND_SEC
+    blend.current = blendTarget.current > blend.current
+      ? Math.min(blendTarget.current, blend.current + step)
+      : Math.max(blendTarget.current, blend.current - step)
+    const w = THREE.MathUtils.smoothstep(blend.current, 0, 1)
+
+    const vrm0 = vrm.meta.metaVersion === '0'
+    const idle = idleEulers(time.current)
+    const { euler, idle: idleQuat, motion: motionQuat, position } = temp.current
+    for (const name of VRMHumanBoneList) {
+      const node = humanoid.getNormalizedBoneNode(name)
+      if (!node) continue
+      const e = idle[name]
+      if (e) {
+        idleQuat.setFromEuler(euler.set(e[0], e[1], e[2]))
+        if (vrm0) {
+          idleQuat.x = -idleQuat.x
+          idleQuat.z = -idleQuat.z
+        }
+      } else {
+        idleQuat.identity()
+      }
+      if (w <= 0) node.quaternion.copy(idleQuat)
+      else node.quaternion.slerpQuaternions(idleQuat, motionQuat.copy(node.quaternion), w)
+    }
+    if (hips && hipsRest.current) {
+      if (w <= 0) hips.position.copy(hipsRest.current)
+      else hips.position.lerpVectors(hipsRest.current, position.copy(hips.position), w)
+    }
+  })
+
+  return blendTarget
+}
 
 class VRMGLTFLoader extends GLTFLoader {
   constructor() {
@@ -103,53 +218,6 @@ function useLookAtTarget() {
   return targetRef.current
 }
 
-function useIdleBreathing(vrm: VRM | null, active: boolean) {
-  const time = useRef(0)
-  const tempQuat = useRef(new THREE.Quaternion())
-  const deltaQuat = useRef(new THREE.Quaternion())
-  const baseQuat = useRef(new THREE.Quaternion())
-  const tempEuler = useRef(new THREE.Euler())
-  const basePose = useRef<VRMPose | null>(null)
-
-  useFrame((_, delta) => {
-    if (!active || !vrm?.humanoid) return
-    const humanoid = vrm.humanoid
-
-    if (!basePose.current) {
-      basePose.current = { ...humanoid.getNormalizedPose(), ...NATURAL_STAND_POSE }
-    }
-
-    time.current += delta
-    const t = time.current
-    const breath = Math.sin(t * 1.2) * 0.015
-    const sway = Math.sin(t * 0.7) * 0.008
-
-    const pose: VRMPose = { ...basePose.current }
-
-    const applyRotation = (boneName: string, x: number, y: number) => {
-      const base = basePose.current?.[boneName as keyof VRMPose]?.rotation
-      if (base) baseQuat.current.fromArray(base)
-      else baseQuat.current.identity()
-      deltaQuat.current.setFromEuler(tempEuler.current.set(x, y, 0))
-      tempQuat.current.copy(baseQuat.current).multiply(deltaQuat.current)
-      pose[boneName as keyof VRMPose] = {
-        ...pose[boneName as keyof VRMPose],
-        rotation: tempQuat.current.toArray() as [number, number, number, number],
-      }
-    }
-
-    const applyBreath = (boneName: string) => applyRotation(boneName, breath, 0)
-    const applySway = (boneName: string) => applyRotation(boneName, 0, sway)
-
-    if (humanoid.getNormalizedBone(VRMHumanBoneName.Spine)) applyBreath(VRMHumanBoneName.Spine)
-    if (humanoid.getNormalizedBone(VRMHumanBoneName.Chest)) applyBreath(VRMHumanBoneName.Chest)
-    if (humanoid.getNormalizedBone(VRMHumanBoneName.UpperChest)) applyBreath(VRMHumanBoneName.UpperChest)
-    if (humanoid.getNormalizedBone(VRMHumanBoneName.Hips)) applySway(VRMHumanBoneName.Hips)
-
-    humanoid.setNormalizedPose(pose)
-  })
-}
-
 function useIdleBlink(vrm: VRM | null) {
   const blinkAccum = useRef(0)
   const isBlinking = useRef(false)
@@ -194,20 +262,27 @@ function useApplyLipSync(vrm: VRM | null) {
   })
 }
 
-export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: string) => void }) {
+export function MikuModel({
+  onMotionSelect,
+  perched = false,
+}: {
+  onMotionSelect?: (motionName: string) => void
+  perched?: boolean
+}) {
   const vrmRef = useRef<VRM | null>(null)
   const mixerRef = useRef<THREE.AnimationMixer | null>(null)
   const currentActionRef = useRef<THREE.AnimationAction | null>(null)
   const retireTimers = useRef(new Set<ReturnType<typeof setTimeout>>())
-  const finishedWhileSpeaking = useRef(false)
+  const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const animationCache = useRef(new Map<string, VRMAnimation>())
   const motionLoadFailures = useRef(0)
-  const [vrmaActive, setVrmaActive] = useState(false)
-  const [currentMotionIndex, setCurrentMotionIndex] = useState(() =>
-    Math.floor(Math.random() * MOTIONS.length),
-  )
+  const perchedRef = useRef(perched)
+  perchedRef.current = perched
+  const [request, setRequest] = useState<MotionRequest>(() => ({
+    index: pickMotion('idle', perched, null),
+    group: 'idle',
+  }))
   const motionBoost = useAvatarStore((s) => s.motionBoost)
-  const isSpeaking = useAvatarStore((s) => s.isSpeaking)
   const prevMotionBoost = useRef(motionBoost)
   const lookAtTarget = useLookAtTarget()
 
@@ -217,6 +292,29 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
   }
 
   const vrm = gltf.userData?.vrm
+  const blendTarget = useIdleBlend(vrm ?? null, mixerRef, currentActionRef)
+
+  const clearRestTimer = () => {
+    if (restTimer.current) clearTimeout(restTimer.current)
+    restTimer.current = null
+  }
+
+  const requestMotion = (group: MotionGroup) => {
+    clearRestTimer()
+    setRequest((prev) => ({ index: pickMotion(group, perchedRef.current, prev.index), group }))
+  }
+
+  const retireAction = (mixer: THREE.AnimationMixer, action: THREE.AnimationAction) => {
+    const timer = setTimeout(() => {
+      retireTimers.current.delete(timer)
+      const clip = action.getClip()
+      action.stop()
+      mixer.uncacheAction(clip)
+      mixer.uncacheClip(clip)
+      if (currentActionRef.current === action) currentActionRef.current = null
+    }, CROSSFADE_SEC * 1000)
+    retireTimers.current.add(timer)
+  }
 
   useEffect(() => {
     vrmRef.current = vrm ?? null
@@ -233,18 +331,14 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
   useEffect(() => {
     if (motionBoost === prevMotionBoost.current) return
     prevMotionBoost.current = motionBoost
-    setCurrentMotionIndex((prev) => {
-      const candidates = TALK_MOTION_INDICES.filter((i) => i !== prev)
-      const pool = candidates.length > 0 ? candidates : TALK_MOTION_INDICES
-      return pool[Math.floor(Math.random() * pool.length)]
-    })
+    requestMotion('talk')
   }, [motionBoost])
 
   useEffect(() => {
-    if (isSpeaking || !finishedWhileSpeaking.current) return
-    finishedWhileSpeaking.current = false
-    setCurrentMotionIndex((prev) => randomIndexExcept(MOTIONS.length, prev))
-  }, [isSpeaking])
+    if (perched && currentActionRef.current && !MOTIONS[request.index].inPlace) {
+      requestMotion(request.group)
+    }
+  }, [perched, request])
 
   useEffect(() => {
     if (!VRMA_ENABLED || !vrm?.humanoid) return
@@ -253,17 +347,16 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
     let mixer: THREE.AnimationMixer | null = null
     let onFinished: ((e: { action?: THREE.AnimationAction }) => void) | null = null
 
-    const motionName = MOTIONS[currentMotionIndex]
-    onMotionSelect?.(motionName)
+    const motion = MOTIONS[request.index]
+    onMotionSelect?.(motion.name)
 
     const handleMotionFailure = () => {
-      if (currentActionRef.current === null) setVrmaActive(false)
       motionLoadFailures.current += 1
       if (motionLoadFailures.current >= MAX_MOTION_LOAD_FAILURES) return
-      setCurrentMotionIndex((prev) => randomIndexExcept(MOTIONS.length, prev))
+      requestMotion(request.group)
     }
 
-    const motionPath = `${ASSET_BASE}motions/${motionName}`
+    const motionPath = `${ASSET_BASE}motions/${motion.file}`
     const cached = animationCache.current.get(motionPath)
     const animationPromise = cached
       ? Promise.resolve(cached)
@@ -291,31 +384,27 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
           newAction.reset().play()
           if (prevAction) {
             prevAction.crossFadeTo(newAction, CROSSFADE_SEC, true)
-            const timer = setTimeout(() => {
-              retireTimers.current.delete(timer)
-              const prevClip = prevAction.getClip()
-              prevAction.stop()
-              activeMixer.uncacheAction(prevClip)
-              activeMixer.uncacheClip(prevClip)
-            }, CROSSFADE_SEC * 1000)
-            retireTimers.current.add(timer)
+            retireAction(activeMixer, prevAction)
           }
           currentActionRef.current = newAction
+          blendTarget.current = 1
 
           const handleFinished = (e: { action?: THREE.AnimationAction }) => {
             if (e.action !== newAction) return
             activeMixer.removeEventListener('finished', handleFinished)
             if (useAvatarStore.getState().isSpeaking) {
-              finishedWhileSpeaking.current = true
+              requestMotion('talk')
               return
             }
-            setCurrentMotionIndex((prev) => randomIndexExcept(MOTIONS.length, prev))
+            blendTarget.current = 0
+            clearRestTimer()
+            const restSec = REST_MIN_SEC + Math.random() * (REST_MAX_SEC - REST_MIN_SEC)
+            restTimer.current = setTimeout(() => requestMotion('idle'), restSec * 1000)
           }
           onFinished = handleFinished
           activeMixer.addEventListener('finished', handleFinished)
 
           motionLoadFailures.current = 0
-          setVrmaActive(true)
         } catch (e) {
           console.error('[VRMA] 재생 에러:', e)
           handleMotionFailure()
@@ -323,7 +412,7 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
       },
       (err) => {
         if (cancelled) return
-        console.error('[VRMA] 로드 실패:', motionName, err)
+        console.error('[VRMA] 로드 실패:', motion.file, err)
         handleMotionFailure()
       },
     )
@@ -332,13 +421,14 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
       cancelled = true
       if (mixer && onFinished) mixer.removeEventListener('finished', onFinished)
     }
-  }, [vrm, currentMotionIndex, onMotionSelect])
+  }, [vrm, request, onMotionSelect])
 
   useEffect(() => {
     const timers = retireTimers.current
     return () => {
       timers.forEach((timer) => clearTimeout(timer))
       timers.clear()
+      clearRestTimer()
       const mixer = mixerRef.current
       if (mixer) {
         mixer.stopAllAction()
@@ -349,27 +439,11 @@ export function MikuModel({ onMotionSelect }: { onMotionSelect?: (motionName: st
     }
   }, [])
 
-  useEffect(() => {
-    if (!vrmaActive && vrm?.humanoid) {
-      const pose = { ...vrm.humanoid.getNormalizedPose(), ...NATURAL_STAND_POSE }
-      vrm.humanoid.setNormalizedPose(pose)
-    }
-  }, [vrm, vrmaActive])
-
   useIdleBlink(vrm ?? null)
-  useIdleBreathing(vrm ?? null, !vrmaActive && !isSpeaking)
   useApplyLipSync(vrm ?? null)
 
   useFrame((_, delta) => {
-    try {
-      if (vrmRef.current) vrmRef.current.update(delta)
-      if (mixerRef.current) mixerRef.current.update(delta)
-    } catch (e) {
-      console.error('[MikuModel] useFrame 에러:', e)
-      mixerRef.current = null
-      currentActionRef.current = null
-      requestAnimationFrame(() => setVrmaActive(false))
-    }
+    vrmRef.current?.update(delta)
   })
 
   return gltf.scene ? <primitive object={gltf.scene} /> : null
