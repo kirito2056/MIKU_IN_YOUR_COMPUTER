@@ -53,7 +53,7 @@ class TTSService:
         base_url: str = "http://127.0.0.1:9880",
         ref_wav_path: Optional[str] = None,
         prompt_text: Optional[str] = None,
-        text_language: str = "ja",
+        text_language: str = "ko",
         prompt_language: str = "ja",
         timeout: float = 120.0,
         chunk_size: int = 8192,
@@ -73,7 +73,7 @@ class TTSService:
             base_url=os.getenv("TTS_API_URL", "http://127.0.0.1:9880"),
             ref_wav_path=os.getenv("TTS_REF_WAV_PATH") or None,
             prompt_text=os.getenv("TTS_PROMPT_TEXT") or None,
-            text_language=os.getenv("TTS_TEXT_LANGUAGE", "ja"),
+            text_language=os.getenv("TTS_TEXT_LANGUAGE", "ko"),
             prompt_language=os.getenv("TTS_PROMPT_LANGUAGE", "ja"),
             timeout=float(os.getenv("TTS_TIMEOUT", "120")),
         )
