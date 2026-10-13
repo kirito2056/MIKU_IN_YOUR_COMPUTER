@@ -91,21 +91,29 @@ class ExpressionService:
         vector = self.embedding.embed_classify([text])[0]
         neutral = _cosine(vector, self.neutral_vector)
 
-        motion, motion_score = None, 0.0
+        motion, motion_score, top_motion = None, 0.0, "-"
         if self.motion_names:
             scores = [_cosine(vector, v) for v in self.motion_vectors]
             best = max(range(len(scores)), key=scores.__getitem__)
+            top_motion = self.motion_names[best]
             motion_score = scores[best] - neutral
             if motion_score >= MOTION_MARGIN:
-                motion = self.motion_names[best]
+                motion = top_motion
 
         scores = [_cosine(vector, v) for v in self.emotion_vectors]
         best = max(range(len(scores)), key=scores.__getitem__)
+        top_emotion = self.emotion_names[best]
         emotion_score = scores[best] - neutral
-        emotion = self.emotion_names[best]
+        emotion = top_emotion
         if emotion_score < EMOTION_MARGIN:
             emotion = NEUTRAL_EMOTION
 
+        print(
+            f"🎭 표현: 모션={motion or '무작위 talk'} (1위 {top_motion} {motion_score:+.3f}/{MOTION_MARGIN})"
+            f" · 감정={emotion} (1위 {top_emotion} {emotion_score:+.3f}/{EMOTION_MARGIN})"
+            f" · {text[:40]!r}",
+            flush=True,
+        )
         return Expression(motion, emotion, self.refs.get(emotion), motion_score, emotion_score)
 
     def try_pick(self, text: str) -> Optional[Expression]:
