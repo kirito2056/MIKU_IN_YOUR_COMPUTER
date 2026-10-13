@@ -65,6 +65,9 @@ backend\models\GPT-SoVITS-v3\venv\Scripts\python.exe backend\scripts\sovits_v3_t
 
 **s1을 DDP 없이 돌리는 이유**: venv의 torch 2.10(Windows, cu128)은 gloo를 libuv 없이 빌드했고 TCP 전송도 없다. `USE_LIBUV=0`이면 `makeDeviceForHostname(): unsupported gloo device`, 켜면 "built without libuv support"로 실패해서 `s1_train.py`의 `DDPStrategy`가 초기화되지 않는다. GPU가 한 장이라 `sovits_v3_s1_single_gpu.py`가 `DDPStrategy`를 `SingleDeviceStrategy`로, `bucket_sampler`가 부르는 `dist.get_world_size`/`get_rank`를 1/0으로 바꿔 끼운 뒤 `s1_train.py`를 실행한다. 원본 코드는 건드리지 않는다.
 
+### 4.2.1 괄호 지문은 읽지 않는다
+미쿠 말투에는 `(얼굴이 빨개짐)` 같은 괄호 지문이 들어간다(`docs/ai/miku_persona.md` 지문 컨벤션). 말풍선에는 그대로 두고, TTS 합성과 감정·모션 판별에 넘기기 전에 40자 이하 괄호 묶음을 지운다(`routers/chat.py`의 `_spoken_text`). 지문을 읽으면 미쿠가 "얼굴이 빨개짐"을 소리 내 말했고, 지문이 감정 임베딩을 끌어당겨 수줍은 대사가 sad로 잡혔다. 지문만 있는 응답은 합성하지 않고 `audio_end`만 보낸다.
+
 ### 4.3 감정별 참조 음원
 
 GPT-SoVITS는 참조 음원의 말투를 따라간다. 그래서 응답 감정에 맞는 참조 음원을 골라 합성한다 (`backend/services/expression_service.py`, 설정 `backend/config/emotions.json`).

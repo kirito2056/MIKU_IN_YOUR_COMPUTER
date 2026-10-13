@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from threading import Event, Thread
@@ -44,6 +45,7 @@ router = APIRouter(tags=["chat"])
 logger = logging.getLogger(__name__)
 
 TTS_WS_CHUNK_BYTES = 48 * 1024
+STAGE_DIRECTION_RE = re.compile(r"\([^()]{1,40}\)")
 
 
 def _with_vision_context(user_message: str) -> str:
@@ -106,7 +108,15 @@ async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm
         raise HTTPException(status_code=500, detail="응답 생성 실패")
 
 
+def _spoken_text(text: str) -> str:
+    return " ".join(STAGE_DIRECTION_RE.sub(" ", text).split())
+
+
 async def _stream_tts_over_ws(websocket: WebSocket, text: str) -> None:
+    text = _spoken_text(text)
+    if not text:
+        await websocket.send_json({"type": "audio_end"})
+        return
     tts_service = websocket.app.state.tts_service
     if tts_service is None or not await asyncio.to_thread(tts_service.is_configured):
         await websocket.send_json({
