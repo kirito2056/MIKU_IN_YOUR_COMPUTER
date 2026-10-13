@@ -70,8 +70,10 @@ backend\models\GPT-SoVITS-v3\venv\Scripts\python.exe backend\scripts\sovits_v3_t
 GPT-SoVITS는 참조 음원의 말투를 따라간다. 그래서 응답 감정에 맞는 참조 음원을 골라 합성한다 (`backend/services/expression_service.py`, 설정 `backend/config/emotions.json`).
 
 - 흐름: LLM 응답이 끝나면(`stream_end`) 응답 전체를 TTS로 한 번에 합성한다. 그 직전에 응답을 한 번 임베딩해 감정과 말하기 모션(`docs/frontend/character.md`)을 같이 고른다. 실측 약 16ms라 합성 지연에 비하면 무시할 수준.
-- 감정은 4종: `neutral`(평소), `excited`(신남), `gentle`(차분·다정), `sad`(시무룩). 각 감정의 `cue` 문장 임베딩과 응답 임베딩의 유사도를 보고, 1등 감정이 `neutral`보다 `EMOTION_MARGIN = 0.05` 이상 높을 때만 그 감정을 쓴다.
-  - 근거 (2026-10-13, 실서버 28문장): 평범한 대사는 최고 +0.047, 맞게 걸린 감정은 +0.065~+0.267. 놓친 것은 "힘들었지? 마스터는 충분히 잘하고 있어"(gentle인데 +0.005로 neutral) 하나.
+- 감정은 4종: `neutral`(평소), `excited`(신남), `gentle`(차분·다정), `sad`(시무룩). 감정마다 `cue` 문장을 2~3개 두고, 응답 임베딩과 가장 가까운 `cue`의 유사도를 그 감정의 점수로 쓴다. 1등 감정이 `neutral`보다 `EMOTION_MARGIN = 0.05` 이상 높을 때만 그 감정을 쓴다.
+  - 처음엔 감정마다 설명 한 줄(`~한 말투`)이었다. 앱에서 "…고생했어. 다 들어줄게"가 neutral로 잡혀서, 설명 한 줄에 실제 대사 같은 예문 1~2개를 더했다. 위로·서운함처럼 설명만으로는 임베딩이 neutral 쪽에 붙는 감정이 특히 나아졌다.
+  - 근거 (2026-10-13, 직접 쓴 미쿠 말투 문장): 학습용 26문장 21→23, 처음 보는 18문장 12→16. 여전히 틀리는 것: "울어도 돼"·"속상했겠다"(gentle→sad), "섭섭해"(sad→gentle), "내일 비 온대. 우산 챙겨"(neutral→gentle), "야호! 주말이다!"(excited→neutral).
+  - 모션의 기준선은 `neutral`의 첫 `cue` 하나만 쓴다. `MOTION_MARGIN`을 그 문장 기준으로 맞췄기 때문이다.
 - `neutral`은 `ref`가 `null`이라 기존 `TTS_REF_WAV_PATH`/`TTS_PROMPT_TEXT`(현재 band 대사 "私は、もちろんいいよ。それでみんなの助けになるなら")를 그대로 쓴다. 감정 음원 파일이 없거나 임베딩 서버가 죽어 있어도 이 기본값으로 돌아간다.
 
 | 감정 | 유닛 | 파일 (`voice/datasets/pjsk_miku/story/`) | 대사 | 길이 |

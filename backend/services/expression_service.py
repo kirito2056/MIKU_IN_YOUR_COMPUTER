@@ -48,17 +48,18 @@ def load_motion_cues(path: Path = MOTIONS_PATH) -> Dict[str, str]:
     }
 
 
-def load_emotions(path: Path = EMOTIONS_PATH) -> tuple[Dict[str, str], Dict[str, VoiceRef]]:
+def load_emotions(path: Path = EMOTIONS_PATH) -> tuple[Dict[str, List[str]], Dict[str, VoiceRef]]:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if NEUTRAL_EMOTION not in data or not data[NEUTRAL_EMOTION].get("cue"):
         raise ValueError(f"{path}에 '{NEUTRAL_EMOTION}' 감정의 cue가 없습니다")
-    cues: Dict[str, str] = {}
+    cues: Dict[str, List[str]] = {}
     refs: Dict[str, VoiceRef] = {}
     for name, entry in data.items():
         if not entry.get("cue"):
             continue
-        cues[name] = entry["cue"]
+        cue = entry["cue"]
+        cues[name] = [cue] if isinstance(cue, str) else list(cue)
         ref = entry.get("ref")
         if not ref:
             continue
@@ -75,17 +76,22 @@ class ExpressionService:
         self,
         embedding: EmbeddingService,
         motion_cues: Dict[str, str],
-        emotion_cues: Dict[str, str],
+        emotion_cues: Dict[str, List[str]],
         refs: Dict[str, VoiceRef],
     ):
         self.embedding = embedding
         self.refs = refs
         self.motion_names = list(motion_cues)
         self.emotion_names = list(emotion_cues)
-        vectors = embedding.embed_classify(list(motion_cues.values()) + list(emotion_cues.values()))
+        flat = [cue for name in self.emotion_names for cue in emotion_cues[name]]
+        vectors = embedding.embed_classify(list(motion_cues.values()) + flat)
         self.motion_vectors = vectors[: len(self.motion_names)]
-        self.emotion_vectors = vectors[len(self.motion_names):]
-        self.neutral_vector = self.emotion_vectors[self.emotion_names.index(NEUTRAL_EMOTION)]
+        rest = vectors[len(self.motion_names):]
+        self.emotion_vectors: Dict[str, List[List[float]]] = {}
+        for name in self.emotion_names:
+            count = len(emotion_cues[name])
+            self.emotion_vectors[name], rest = rest[:count], rest[count:]
+        self.neutral_vector = self.emotion_vectors[NEUTRAL_EMOTION][0]
 
     def pick(self, text: str) -> Expression:
         vector = self.embedding.embed_classify([text])[0]
@@ -100,10 +106,11 @@ class ExpressionService:
             if motion_score >= MOTION_MARGIN:
                 motion = top_motion
 
-        scores = [_cosine(vector, v) for v in self.emotion_vectors]
-        best = max(range(len(scores)), key=scores.__getitem__)
-        top_emotion = self.emotion_names[best]
-        emotion_score = scores[best] - neutral
+        emotion_scores = {
+            name: max(_cosine(vector, v) for v in vectors) for name, vectors in self.emotion_vectors.items()
+        }
+        top_emotion = max(emotion_scores, key=emotion_scores.__getitem__)
+        emotion_score = emotion_scores[top_emotion] - emotion_scores[NEUTRAL_EMOTION]
         emotion = top_emotion
         if emotion_score < EMOTION_MARGIN:
             emotion = NEUTRAL_EMOTION
