@@ -2,7 +2,10 @@ import asyncio
 import base64
 import json
 import logging
+from dataclasses import dataclass, field
+from datetime import datetime
 from threading import Event, Thread
+from typing import Dict, List, Optional, Tuple
 
 from fastapi import (
     APIRouter,
@@ -15,7 +18,20 @@ from fastapi import (
 from pydantic import ValidationError
 
 from schemas.chat import ChatRequest, ChatResponse
-from services.memory_service import get_memory_service
+from services.idle_service import (
+    IdlePolicy,
+    IdleState,
+    IdleTrigger,
+    choose_trigger,
+    get_idle_clock,
+    load_policy,
+    register_session,
+    render_cue,
+    situation_block,
+    unregister_session,
+)
+from services.memory_service import Conversation, get_memory_service, today_line
+from services.persona import MIKU_SYSTEM_PROMPT
 from services.tts_service import TTSServiceError
 from services.vision_service import get_vision_service
 
@@ -205,6 +221,196 @@ async def _stream_llm_over_ws(
     return full_text
 
 
+@dataclass(eq=False)
+class WsSession:
+    websocket: WebSocket
+    llm_service: object
+    idle: IdleState
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    conversation: Optional[Conversation] = None
+    with_tts: bool = True
+    use_memory: bool = True
+
+    @property
+    def busy(self) -> bool:
+        return self.lock.locked()
+
+
+async def _session_conversation(session: WsSession) -> Optional[Conversation]:
+    memory_service = await _memory_service_for(session.use_memory)
+    if memory_service is None:
+        return None
+    if session.conversation is None:
+        session.conversation = await asyncio.to_thread(memory_service.open_conversation)
+    return session.conversation
+
+
+async def _proactive_messages(
+    session: WsSession, trigger: IdleTrigger, now: datetime
+) -> Tuple[Optional[Conversation], List[Dict[str, str]]]:
+    situation = situation_block(trigger, now, session.idle)
+    cue = render_cue(trigger, now, session.idle)
+    try:
+        memory = await _session_conversation(session)
+        if memory is not None:
+            messages = await asyncio.to_thread(
+                memory.prepare_proactive, now.date(), trigger.memory_query, situation, cue
+            )
+            return memory, messages
+    except Exception:
+        logger.exception("선제 발화 기억 준비 실패 (기억 없이 진행)")
+    system = f"{MIKU_SYSTEM_PROMPT}\n{today_line(now.date())}\n\n{situation}"
+    return None, [
+        {"role": "system", "content": system},
+        {"role": "user", "content": cue},
+    ]
+
+
+async def speak_proactively(session: WsSession, trigger: IdleTrigger, policy: IdlePolicy) -> bool:
+    if session.busy:
+        return False
+    async with session.lock:
+        websocket, llm_service = session.websocket, session.llm_service
+        if not await asyncio.to_thread(llm_service.is_available):
+            return False
+        clock = get_idle_clock()
+        now = clock.now()
+        memory, messages = await _proactive_messages(session, trigger, now)
+        session.idle.on_proactive(now, trigger.id)
+        await websocket.send_json({"type": "proactive_start", "trigger": trigger.id})
+        try:
+            text = (await _stream_llm_over_ws(
+                websocket,
+                llm_service,
+                messages[-1]["content"],
+                messages=messages,
+                max_new_tokens=policy.max_new_tokens,
+            )).strip()
+            if text:
+                if memory is not None:
+                    memory.after_proactive(text, trigger.id, llm_service)
+                if session.with_tts:
+                    await _stream_tts_over_ws(websocket, text)
+            session.idle.on_miku(clock.now())
+        finally:
+            await websocket.send_json({"type": "proactive_end"})
+    return True
+
+
+async def _idle_loop(session: WsSession, policy: IdlePolicy) -> None:
+    clock = get_idle_clock()
+    while True:
+        await asyncio.sleep(policy.tick_s)
+        trigger = choose_trigger(clock.now(), session.idle, policy, busy=session.busy)
+        if trigger is None:
+            continue
+        try:
+            await speak_proactively(session, trigger, policy)
+        except Exception:
+            logger.exception("선제 발화 실패 (%s)", trigger.id)
+
+
+async def _handle_chat(session: WsSession, data: dict) -> None:
+    websocket, llm_service = session.websocket, session.llm_service
+    user_message = data.get("message", "")
+
+    if not user_message:
+        await websocket.send_json({
+            "type": "error",
+            "message": "메시지가 비어있습니다."
+        })
+        return
+
+    session.idle.on_user(get_idle_clock().now())
+
+    if not await asyncio.to_thread(llm_service.is_available):
+        await websocket.send_json({
+            "type": "error",
+            "message": "llama-server에 연결할 수 없습니다."
+        })
+        return
+
+    try:
+        params = ChatRequest(
+            message=user_message,
+            **{
+                key: data[key]
+                for key in ("max_new_tokens", "temperature", "top_p")
+                if key in data
+            },
+        )
+    except ValidationError as e:
+        await websocket.send_json({
+            "type": "error",
+            "message": f"잘못된 요청 파라미터: {e}"
+        })
+        return
+
+    session.with_tts = bool(data.get("with_tts"))
+    session.use_memory = bool(data.get("use_memory", True))
+
+    try:
+        gen_kwargs = {
+            "max_new_tokens": params.max_new_tokens,
+            "temperature": params.temperature,
+            "top_p": params.top_p,
+        }
+        use_stream = data.get("stream", True)
+        raw_message = user_message
+        if data.get("use_vision", True):
+            user_message = _with_vision_context(user_message)
+
+        memory = await _session_conversation(session)
+        insight = None
+        messages = None
+        if memory is not None:
+            insight, messages = await asyncio.to_thread(
+                memory.prepare, raw_message, llm_service, user_message
+            )
+
+        if use_stream:
+            response = await _stream_llm_over_ws(
+                websocket,
+                llm_service,
+                user_message,
+                messages=messages,
+                **gen_kwargs,
+            )
+        elif messages is not None:
+            response = await asyncio.to_thread(
+                llm_service.chat_messages, messages, **gen_kwargs
+            )
+            await websocket.send_json({
+                "type": "response",
+                "message": response,
+            })
+        else:
+            response = await asyncio.to_thread(
+                llm_service.chat, user_message, **gen_kwargs
+            )
+            await websocket.send_json({
+                "type": "response",
+                "message": response,
+            })
+
+        if memory is not None:
+            memory.after_exchange(
+                raw_message, response, llm_service,
+                emotion=(insight or {}).get("숨은_감정"),
+            )
+
+        if data.get("with_tts"):
+            await _stream_tts_over_ws(websocket, response)
+
+        session.idle.on_miku(get_idle_clock().now())
+
+    except Exception as e:
+        await websocket.send_json({
+            "type": "error",
+            "message": f"응답 생성 실패: {str(e)}"
+        })
+
+
 @router.websocket("/ws/chat")
 async def websocket_endpoint(websocket: WebSocket):
     origin = websocket.headers.get("origin")
@@ -223,7 +429,10 @@ async def websocket_endpoint(websocket: WebSocket):
         await websocket.close()
         return
 
-    conversation = None
+    session = WsSession(websocket, llm_service, IdleState(connected_at=get_idle_clock().now()))
+    policy = load_policy()
+    register_session(session)
+    idle_task = asyncio.create_task(_idle_loop(session, policy)) if policy.enabled else None
     try:
         while True:
             raw = await websocket.receive_text()
@@ -240,105 +449,8 @@ async def websocket_endpoint(websocket: WebSocket):
             msg_type = data.get("type")
 
             if msg_type == "chat":
-                user_message = data.get("message", "")
-
-                if not user_message:
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": "메시지가 비어있습니다."
-                    })
-                    continue
-
-                if not await asyncio.to_thread(llm_service.is_available):
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": "llama-server에 연결할 수 없습니다."
-                    })
-                    continue
-
-                try:
-                    params = ChatRequest(
-                        message=user_message,
-                        **{
-                            key: data[key]
-                            for key in ("max_new_tokens", "temperature", "top_p")
-                            if key in data
-                        },
-                    )
-                except ValidationError as e:
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": f"잘못된 요청 파라미터: {e}"
-                    })
-                    continue
-
-                try:
-                    gen_kwargs = {
-                        "max_new_tokens": params.max_new_tokens,
-                        "temperature": params.temperature,
-                        "top_p": params.top_p,
-                    }
-                    use_stream = data.get("stream", True)
-                    raw_message = user_message
-                    if data.get("use_vision", True):
-                        user_message = _with_vision_context(user_message)
-
-                    memory = None
-                    memory_service = await _memory_service_for(
-                        data.get("use_memory", True)
-                    )
-                    if memory_service is not None:
-                        if conversation is None:
-                            conversation = await asyncio.to_thread(
-                                memory_service.open_conversation
-                            )
-                        memory = conversation
-                    insight = None
-                    messages = None
-                    if memory is not None:
-                        insight, messages = await asyncio.to_thread(
-                            memory.prepare, raw_message, llm_service, user_message
-                        )
-
-                    if use_stream:
-                        response = await _stream_llm_over_ws(
-                            websocket,
-                            llm_service,
-                            user_message,
-                            messages=messages,
-                            **gen_kwargs,
-                        )
-                    elif messages is not None:
-                        response = await asyncio.to_thread(
-                            llm_service.chat_messages, messages, **gen_kwargs
-                        )
-                        await websocket.send_json({
-                            "type": "response",
-                            "message": response,
-                        })
-                    else:
-                        response = await asyncio.to_thread(
-                            llm_service.chat, user_message, **gen_kwargs
-                        )
-                        await websocket.send_json({
-                            "type": "response",
-                            "message": response,
-                        })
-
-                    if memory is not None:
-                        memory.after_exchange(
-                            raw_message, response, llm_service,
-                            emotion=(insight or {}).get("숨은_감정"),
-                        )
-
-                    if data.get("with_tts"):
-                        await _stream_tts_over_ws(websocket, response)
-
-                except Exception as e:
-                    await websocket.send_json({
-                        "type": "error",
-                        "message": f"응답 생성 실패: {str(e)}"
-                    })
+                async with session.lock:
+                    await _handle_chat(session, data)
 
             elif msg_type == "tts":
                 text = data.get("text")
@@ -349,7 +461,8 @@ async def websocket_endpoint(websocket: WebSocket):
                         "message": "텍스트가 비어있습니다."
                     })
                     continue
-                await _stream_tts_over_ws(websocket, text)
+                async with session.lock:
+                    await _stream_tts_over_ws(websocket, text)
 
             elif msg_type == "ping":
                 await websocket.send_json({"type": "pong"})
@@ -366,5 +479,10 @@ async def websocket_endpoint(websocket: WebSocket):
         except Exception:
             pass
     finally:
-        if conversation is not None:
-            Thread(target=conversation.close, args=(llm_service,), daemon=True).start()
+        unregister_session(session)
+        if idle_task is not None:
+            idle_task.cancel()
+        if session.conversation is not None:
+            Thread(target=session.conversation.close, args=(llm_service,), daemon=True).start()
+
+

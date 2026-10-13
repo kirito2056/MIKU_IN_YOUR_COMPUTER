@@ -15,7 +15,7 @@ from services.llamacpp_service import get_llamacpp_service
 from services.memory_service import close_memory_service, get_memory_service
 from services.tts_service import get_tts_service
 from services.vision_service import get_vision_service, VisionServiceError
-from routers import chat, tts, vision
+from routers import chat, idle, tts, vision
 
 DEFAULT_ALLOWED_ORIGINS = [
     "http://localhost:5173",
@@ -98,6 +98,7 @@ app.add_middleware(
 )
 
 app.include_router(chat.router)
+app.include_router(idle.router)
 app.include_router(tts.router)
 app.include_router(vision.router)
 app.include_router(vision.page_router)

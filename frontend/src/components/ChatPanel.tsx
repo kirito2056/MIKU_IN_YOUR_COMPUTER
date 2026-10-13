@@ -32,7 +32,13 @@ function nextId() {
 }
 
 export function ChatPanel({ currentMotion }: ChatPanelProps) {
-  const { status, statusMessage, sendMessage, ttsError } = useChatWebSocket()
+  const { status, statusMessage, sendMessage, ttsError } = useChatWebSocket({
+    onProactiveMessage: (message) =>
+      setMessages((prev) => [
+        ...prev,
+        { id: nextId(), role: 'assistant', content: message },
+      ]),
+  })
   const isSpeaking = useAvatarStore((s) => s.isSpeaking)
   const [messages, setMessages] = useState<ChatMessage[]>([
     {

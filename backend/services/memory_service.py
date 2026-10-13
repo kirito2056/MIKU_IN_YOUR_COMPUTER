@@ -235,16 +235,30 @@ class Conversation:
         system = render_system_prompt(date.today(), user_message, facts, episodes.result(), insight)
         return insight, self._compose(system, l1, message)
 
+    def prepare_proactive(
+        self, today: date, memory_query: str, situation: str, cue: str
+    ) -> List[Dict[str, str]]:
+        service = self.service
+        qvec = service.query_vector(memory_query)
+        episodes = service._pool.submit(
+            service.retrieve_episodes, memory_query, self.session_id, qvec
+        )
+        facts = service.retrieve_facts(memory_query, qvec=qvec)
+        system = render_system_prompt(today, memory_query, facts, episodes.result())
+        return self._compose(f"{system}\n\n{situation}", self.l1, cue)
+
     def _remember(self, user_message: str, miku_response: str) -> Optional[Dict]:
-        pair = [
+        return self._append([
             {"role": "user", "content": user_message},
             {"role": "assistant", "content": miku_response},
-        ]
+        ])
+
+    def _append(self, messages: List[Dict[str, str]]) -> Optional[Dict]:
         with self._lock:
-            self._l1.extend(pair)
+            self._l1.extend(messages)
             if self._summary_from is None:
                 self._summary_from = datetime.now().astimezone()
-            self._unsummarized.extend(pair)
+            self._unsummarized.extend(messages)
             if len(self._unsummarized) < SUMMARY_EVERY_TURNS * 2:
                 return None
             chunk, self._unsummarized = self._unsummarized, []
@@ -291,6 +305,27 @@ class Conversation:
             )
         except RuntimeError as e:
             print(f"⚠️ 기억 저장 실패 (대화 종료됨): {e}")
+
+    def _persist_proactive(
+        self, miku_message: str, trigger_id: str, llm_service, pending: Optional[Dict]
+    ) -> None:
+        try:
+            self.service.store_miku_turn(self, miku_message, {"proactive": trigger_id})
+            if llm_service is not None and pending is not None:
+                self.service.summarize_and_store(
+                    self.session_id, pending["messages"], pending["covers_from"], llm_service
+                )
+        except Exception as e:
+            print(f"⚠️ 선제 발화 저장 실패: {e}")
+
+    def after_proactive(self, miku_message: str, trigger_id: str, llm_service=None) -> None:
+        pending = self._append([{"role": "assistant", "content": miku_message}])
+        try:
+            self._worker.submit(
+                self._persist_proactive, miku_message, trigger_id, llm_service, pending
+            )
+        except RuntimeError as e:
+            print(f"⚠️ 선제 발화 저장 실패 (대화 종료됨): {e}")
 
     def close(self, llm_service=None, timeout: Optional[float] = None) -> bool:
         with self._close_lock:
@@ -630,6 +665,18 @@ class MemoryService:
 
         return self._db(work)
 
+    def _insert_turns(self, conv: Conversation, work: Callable) -> None:
+        for attempt in range(2):
+            try:
+                self._db(work)
+                return
+            except psycopg2.errors.ForeignKeyViolation:
+                if attempt == 0:
+                    self.user_id = self._ensure_user()
+                    conv.session_id = self._start_session()
+                else:
+                    raise
+
     def store_turns(
         self, conv: Conversation, user_message: str, miku_response: str, emotion: Optional[str]
     ) -> None:
@@ -648,16 +695,21 @@ class MemoryService:
                 ),
             )
 
-        for attempt in range(2):
-            try:
-                self._db(work)
-                return
-            except psycopg2.errors.ForeignKeyViolation:
-                if attempt == 0:
-                    self.user_id = self._ensure_user()
-                    conv.session_id = self._start_session()
-                else:
-                    raise
+        self._insert_turns(conv, work)
+
+    def store_miku_turn(self, conv: Conversation, miku_message: str, metadata: Dict) -> None:
+        metadata_json = json.dumps(metadata, ensure_ascii=False)
+
+        def work(cur) -> None:
+            cur.execute(
+                """
+                INSERT INTO conversation_turns (user_id, session_id, speaker, content, metadata)
+                VALUES (%s, %s, 'miku', %s, %s::jsonb)
+                """,
+                (self.user_id, conv.session_id, miku_message, metadata_json),
+            )
+
+        self._insert_turns(conv, work)
 
     def upsert_fact(
         self, subject: str, predicate: str, obj: str, mode: str = "replace", confidence: float = 0.8

@@ -27,6 +27,12 @@ type ServerMessage =
   | { type: 'audio_end' }
   | { type: 'tts_error'; message: string }
   | { type: 'expression'; motion: string | null; emotion: string }
+  | { type: 'proactive_start'; trigger: string }
+  | { type: 'proactive_end' }
+
+type ChatWebSocketOptions = {
+  onProactiveMessage?: (message: string, trigger: string) => void
+}
 
 export type StreamCallbacks = {
   onStart?: () => void
@@ -49,7 +55,10 @@ type Turn = {
   timer: ReturnType<typeof setTimeout> | null
 }
 
-export function useChatWebSocket() {
+export function useChatWebSocket(options?: ChatWebSocketOptions) {
+  const onProactiveRef = useRef(options?.onProactiveMessage)
+  onProactiveRef.current = options?.onProactiveMessage
+  const proactiveRef = useRef<string | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectAttempts = useRef(0)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -160,6 +169,33 @@ export function useChatWebSocket() {
         return
       }
 
+      if (data.type === 'proactive_start') {
+        proactiveRef.current = data.trigger
+        return
+      }
+      if (data.type === 'proactive_end') {
+        proactiveRef.current = null
+        return
+      }
+      const proactiveTrigger = proactiveRef.current
+      if (proactiveTrigger !== null) {
+        switch (data.type) {
+          case 'stream_start':
+          case 'stream_chunk':
+            return
+          case 'stream_end':
+          case 'response':
+            if (data.message) onProactiveRef.current?.(data.message, proactiveTrigger)
+            return
+          case 'audio_end':
+            void finishAudio()
+            return
+          case 'tts_error':
+            setTtsError(data.message)
+            return
+        }
+      }
+
       const turn = turnRef.current
       if (turn) armTurnTimeout()
 
@@ -221,6 +257,7 @@ export function useChatWebSocket() {
       if (unmounted.current || wsRef.current !== ws) return
       wsRef.current = null
       abandonedTurn.current = null
+      proactiveRef.current = null
       if (keepaliveTimer.current) {
         clearInterval(keepaliveTimer.current)
         keepaliveTimer.current = null

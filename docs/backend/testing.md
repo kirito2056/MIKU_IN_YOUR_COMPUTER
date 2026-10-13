@@ -8,6 +8,12 @@
 
 > 아래 자동화 테스트는 미구현이다. 현재 모델·기억 검증은 회귀 평가 하네스(`backend/evals/run_eval.py`, `docs/ai/regression_eval.md`)로 한다.
 
+### 단위 테스트 (`backend/tests/`)
+- 실행: `cd backend && python -m unittest discover -s tests` (venv에 pytest가 없어 표준 `unittest` 사용, LLM·DB·GPU 불필요)
+- `test_idle_service.py`: 유휴 선제 발화 판정 — 시간대(자정 넘김 포함)·하루 경계(05:00)·침묵·시간당/하루 상한·답 없는 발화·트리거별 하루 1회
+- `test_idle_ws.py`: 가짜 LLM으로 `/ws/chat` 선제 발화 메시지 순서, 디버그 엔드포인트 헤더 검사, 연결 종료 시 등록 해제
+- `test_proactive_memory.py`: 가짜 기억 서비스로 선제 발화의 L1·DB 기록 방식
+
 주요 엣지 케이스를 자동으로 테스트하여 시스템 안정성을 보장합니다.
 
 ### 2.1. 테스트 시나리오
