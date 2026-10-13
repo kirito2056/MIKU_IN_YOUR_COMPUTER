@@ -34,6 +34,7 @@
   {
     "file": "VRMA_05.vrma",
     "name": "spin",
+    "action": "빙글",
     "description": "양팔을 움직이며 몸을 뒤로 돌린다",
     "cue": "너무 신나서 들떠 빙글빙글 도는 말",
     "groups": ["special"],
@@ -50,6 +51,7 @@
   {
     "file": "VRMA_07.vrma",
     "name": "arms_wide",
+    "action": "팔벌리기",
     "description": "무릎을 굽히며 양팔을 크게 벌린다",
     "cue": "반갑게 환영하거나 크게 기뻐하며 두 팔 벌려 안아 주는 말",
     "groups": ["special"],

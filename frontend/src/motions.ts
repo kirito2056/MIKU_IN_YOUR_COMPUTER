@@ -5,6 +5,7 @@ export type MotionGroup = 'idle' | 'talk' | 'special'
 export type Motion = {
   file: string
   name: string
+  action?: string
   description: string
   cue: string
   groups: MotionGroup[]

@@ -18,6 +18,7 @@ import type { VRM } from '@pixiv/three-vrm'
 import * as THREE from 'three'
 import { useAvatarStore } from '../stores/avatarStore'
 import { MOTIONS, pickMotion, pickTalkMotion, type MotionGroup } from '../motions'
+import { useReaction, type GazeAvert } from './reactionLayer'
 
 const ASSET_BASE = import.meta.env.BASE_URL
 const VRM_PATH = `${ASSET_BASE}models/miku_v1.vrm`
@@ -302,7 +303,7 @@ function useEyeSaccade(vrm: VRM | null) {
   })
 }
 
-function useLookAtTarget(vrm: VRM | null, perched: boolean) {
+function useLookAtTarget(vrm: VRM | null, perched: boolean, gaze: React.MutableRefObject<GazeAvert>) {
   const { camera, size, gl } = useThree()
   const mouseRef = useRef<{ x: number; y: number; at: number } | null>(null)
   const ndc = useRef(new THREE.Vector2())
@@ -310,6 +311,7 @@ function useLookAtTarget(vrm: VRM | null, perched: boolean) {
   const raycaster = useRef(new THREE.Raycaster())
   const plane = useRef(new THREE.Plane(new THREE.Vector3(0, 0, -1), LOOK_PLANE_Z))
   const desired = useRef(new THREE.Vector3())
+  const avert = useRef(new THREE.Vector3())
   const clock = useRef(0)
   const glanceUntil = useRef(0)
   const nextGlanceAt = useRef(0)
@@ -358,6 +360,13 @@ function useLookAtTarget(vrm: VRM | null, perched: boolean) {
       vrm.scene.getWorldPosition(desired.current)
       desired.current.x += glanceX.current
       desired.current.z += GLANCE_FRONT_Z
+    }
+    const away = gaze.current
+    if (away.weight > 0) {
+      avert.current.copy(camera.position)
+      avert.current.x += away.side
+      avert.current.y -= away.down
+      desired.current.lerp(avert.current, away.weight)
     }
     targetRef.current.position.lerp(desired.current, 1 - Math.exp(-delta * LOOK_FOLLOW_RATE))
   })
@@ -444,9 +453,11 @@ export function MikuModel({
 
   const vrm = gltf.userData?.vrm
   const dozeRef = useDoze()
-  const lookAtTarget = useLookAtTarget(vrm ?? null, perched)
+  const gazeRef = useRef<GazeAvert>({ weight: 0, side: 0, down: 0 })
+  const lookAtTarget = useLookAtTarget(vrm ?? null, perched, gazeRef)
   useEyeSaccade(vrm ?? null)
   const blendTarget = useIdleBlend(vrm ?? null, mixerRef, currentActionRef, dozeRef)
+  useReaction(vrm ?? null, gazeRef)
 
   const clearRestTimer = () => {
     if (restTimer.current) clearTimeout(restTimer.current)

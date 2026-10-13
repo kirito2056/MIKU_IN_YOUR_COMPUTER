@@ -3,6 +3,7 @@ import { FEET_FROM_BOTTOM, HEAD_FROM_BOTTOM, Scene3D } from './components/Scene3
 import { ChatPanel } from './components/ChatPanel'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { usePerchTarget } from './hooks/usePerchTarget'
+import { useAvatarStore } from './stores/avatarStore'
 
 const HOME_RIGHT = 440
 const PERCH_SCALE = 0.5
@@ -16,9 +17,14 @@ const FALL_GRAVITY = 4000
 const FALL_MIN_MS = 250
 const FALL_MAX_MS = 800
 const FALL_EASING = 'cubic-bezier(0.333, 0, 0.667, 0.333)'
+const CORNER_ACTION = '구석으로'
+const CORNER_HOLD_MS = 5000
+const CORNER_SLIDE_MS = 900
+const CORNER_HIDDEN = 0.3
 
 type Viewport = { width: number; height: number }
 type Box = { left: number; top: number; width: number; height: number }
+type CornerPhase = 'leaving' | 'hiding' | 'returning' | null
 
 function ModelLoadingFallback() {
   return (
@@ -71,6 +77,31 @@ function homeBox(viewport: Viewport): Box {
   return { left: viewport.width - HOME_RIGHT - width, top: viewport.height - height, width, height }
 }
 
+function cornerBox(viewport: Viewport): Box {
+  const home = homeBox(viewport)
+  return { ...home, left: -home.width * CORNER_HIDDEN }
+}
+
+function useCornerRetreat(): CornerPhase {
+  const reaction = useAvatarStore((s) => s.reaction)
+  const [phase, setPhase] = useState<CornerPhase>(null)
+
+  useEffect(() => {
+    if (reaction?.action !== CORNER_ACTION) return
+    setPhase('leaving')
+    const hide = setTimeout(() => setPhase('hiding'), CORNER_SLIDE_MS)
+    const back = setTimeout(() => setPhase('returning'), CORNER_SLIDE_MS + CORNER_HOLD_MS)
+    const done = setTimeout(() => setPhase(null), 2 * CORNER_SLIDE_MS + CORNER_HOLD_MS)
+    return () => {
+      clearTimeout(hide)
+      clearTimeout(back)
+      clearTimeout(done)
+    }
+  }, [reaction])
+
+  return phase
+}
+
 function perchBox(target: PerchTarget, viewportHeight: number): Box {
   const height = Math.min(1440, viewportHeight) * PERCH_SCALE
   const width = height * 2 / 3
@@ -91,8 +122,8 @@ function fallDuration(from: PerchTarget, viewport: Viewport): number {
   return Math.min(FALL_MAX_MS, Math.max(FALL_MIN_MS, Math.sqrt((2 * distance) / FALL_GRAVITY) * 1000))
 }
 
-function useLandingPerchSpot(target: PerchTarget | null, viewport: Viewport) {
-  const spot = perchSpot(target, viewport.height)
+function useLandingPerchSpot(target: PerchTarget | null, viewport: Viewport, grounded: boolean) {
+  const spot = grounded ? null : perchSpot(target, viewport.height)
   const spotId = spot?.id ?? null
   const targetId = target?.id ?? null
   const [fallen, setFallen] = useState(false)
@@ -166,13 +197,21 @@ function modelBoxStyle(
   follow: boolean,
   visible: boolean,
   fallMs: number,
+  corner: CornerPhase,
   viewport: Viewport,
 ): CSSProperties {
   const fade = `opacity ${PERCH_FADE_MS}ms ease`
   const opacity = visible ? 1 : 0
   if (!target) {
-    const fall = `left ${fallMs}ms linear, ${['top', 'width', 'height'].map((p) => `${p} ${fallMs}ms ${FALL_EASING}`).join(', ')}`
-    return { ...homeBox(viewport), opacity, transition: fallMs ? `${fall}, ${fade}` : fade }
+    if (fallMs) {
+      const fall = `left ${fallMs}ms linear, ${['top', 'width', 'height'].map((p) => `${p} ${fallMs}ms ${FALL_EASING}`).join(', ')}`
+      return { ...homeBox(viewport), opacity, transition: `${fall}, ${fade}` }
+    }
+    if (corner) {
+      const slide = `left ${CORNER_SLIDE_MS}ms ease-in-out, ${fade}`
+      return { ...(corner === 'returning' ? homeBox(viewport) : cornerBox(viewport)), opacity, transition: slide }
+    }
+    return { ...homeBox(viewport), opacity, transition: fade }
   }
   return {
     ...perchBox(target, viewport.height),
@@ -185,7 +224,8 @@ function App() {
   const [currentMotion, setCurrentMotion] = useState<string | null>(null)
   const perchTarget = usePerchTarget()
   const viewport = useViewport()
-  const { spot, visible, fallMs } = useLandingPerchSpot(perchTarget, viewport)
+  const corner = useCornerRetreat()
+  const { spot, visible, fallMs } = useLandingPerchSpot(perchTarget, viewport, corner !== null)
   useReportPerchFeet(spot, viewport.height)
   const prevSpotId = useRef<string | null>(null)
   const followSameSpot = spot !== null && spot.id === prevSpotId.current
@@ -202,7 +242,7 @@ function App() {
     }}>
       <div style={{
         position: 'absolute',
-        ...modelBoxStyle(spot, followSameSpot, visible, fallMs, viewport),
+        ...modelBoxStyle(spot, followSameSpot, visible, fallMs, corner, viewport),
         boxSizing: 'border-box',
         pointerEvents: 'auto',
       }}>

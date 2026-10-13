@@ -26,7 +26,7 @@ type ServerMessage =
   | { type: 'audio_chunk'; data: string }
   | { type: 'audio_end' }
   | { type: 'tts_error'; message: string }
-  | { type: 'expression'; motion: string | null; emotion: string }
+  | { type: 'expression'; motion: string | null; action?: string; emotion: string }
   | { type: 'proactive_start'; trigger: string }
   | { type: 'proactive_end' }
   | { type: 'activity'; state: 'active' | 'focused' | 'away' | 'unknown' }
@@ -68,6 +68,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
   const abandonedTurn = useRef<{ withTts: boolean } | null>(null)
   const audioChunksRef = useRef<string[]>([])
   const pendingMotion = useRef<string | null>(null)
+  const pendingReaction = useRef<{ action: string; emotion: string } | null>(null)
   const playbackId = useRef(0)
   const lastServerError = useRef<string | null>(null)
   const unmounted = useRef(false)
@@ -220,13 +221,18 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
           return
         case 'expression':
           pendingMotion.current = data.motion
+          pendingReaction.current = { action: data.action ?? '없음', emotion: data.emotion }
           return
-        case 'audio_start':
+        case 'audio_start': {
           stopAudio()
           setTtsError(null)
-          useAvatarStore.getState().triggerSpeakingMotion(pendingMotion.current)
+          const avatar = useAvatarStore.getState()
+          avatar.triggerSpeakingMotion(pendingMotion.current)
+          if (pendingReaction.current) avatar.react(pendingReaction.current.action, pendingReaction.current.emotion)
           pendingMotion.current = null
+          pendingReaction.current = null
           return
+        }
         case 'audio_chunk':
           audioChunksRef.current.push(data.data)
           return
@@ -330,6 +336,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
 
       setTtsError(null)
       pendingMotion.current = null
+      pendingReaction.current = null
       const withTts = options?.withTts ?? false
 
       return new Promise((resolve, reject) => {

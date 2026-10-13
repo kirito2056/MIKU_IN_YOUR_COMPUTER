@@ -13,6 +13,8 @@ load_dotenv()
 from services.expression_service import get_expression_service
 from services.llamacpp_service import get_llamacpp_service
 from services.memory_service import close_memory_service, get_memory_service
+from services.reaction_service import build_reaction_service
+from services.tagger_service import get_tagger_service, unload_tagger_service
 from services.tts_service import get_tts_service
 from services.vision_service import get_vision_service, VisionServiceError
 from routers import chat, idle, tts, vision
@@ -60,14 +62,28 @@ async def lifespan(app: FastAPI):
         print(f"⚠️  모델 로딩 실패: {e}")
         print("   API는 모델 없이 실행됩니다. /chat 엔드포인트는 사용할 수 없습니다.")
 
-    app.state.expression_service = None
+    app.state.reaction_service = None
     if app.state.llm_service is not None:
         await asyncio.to_thread(get_memory_service)
+        expression_service = None
         try:
-            app.state.expression_service = await asyncio.to_thread(get_expression_service)
-            print("✅ 응답 표현(모션·감정 음원) 선택 준비 완료")
+            expression_service = await asyncio.to_thread(get_expression_service)
+            print("✅ 응답 표현(모션·감정 음원) 임베딩 선택 준비 완료")
         except Exception as e:
-            print(f"⚠️  응답 표현 선택 비활성 (기본 모션·음원 사용): {e}")
+            print(f"⚠️  응답 표현 임베딩 선택 비활성: {e}")
+        tagger_service = None
+        try:
+            tagger_service = await asyncio.to_thread(get_tagger_service)
+            if tagger_service is None:
+                print("⚠️  응답 태거 꺼짐 (TAGGER_ENABLED=false), 임베딩 선택만 사용")
+        except Exception as e:
+            print(f"⚠️  응답 태거 비활성 (임베딩 선택으로 폴백): {e}")
+        try:
+            app.state.reaction_service = await asyncio.to_thread(
+                build_reaction_service, tagger_service, expression_service
+            )
+        except Exception as e:
+            print(f"⚠️  응답 표현 비활성 (기본 모션·음원 사용): {e}")
 
     if os.getenv("VISION_AUTOSTART", "false").lower() == "true":
         try:
@@ -80,6 +96,7 @@ async def lifespan(app: FastAPI):
 
     await asyncio.to_thread(get_vision_service().stop)
     await asyncio.to_thread(close_memory_service, app.state.llm_service)
+    await asyncio.to_thread(unload_tagger_service)
     if app.state.llm_service is not None:
         app.state.llm_service.unload_model()
         app.state.llm_service = None

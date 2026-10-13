@@ -71,6 +71,20 @@ def load_emotions(path: Path = EMOTIONS_PATH) -> tuple[Dict[str, List[str]], Dic
     return cues, refs
 
 
+def load_tag_voices(path: Path = EMOTIONS_PATH) -> Dict[str, List[str]]:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return {name: list(entry.get("tags", [])) for name, entry in data.items()}
+
+
+def load_motion_meta(path: Path = MOTIONS_PATH) -> tuple[Dict[str, str], set[str]]:
+    with open(path, "r", encoding="utf-8") as f:
+        motions = json.load(f)
+    actions = {m["action"]: m["name"] for m in motions if m.get("action")}
+    talk = {m["name"] for m in motions if "talk" in m.get("groups", [])}
+    return actions, talk
+
+
 class ExpressionService:
     def __init__(
         self,
@@ -93,7 +107,7 @@ class ExpressionService:
             self.emotion_vectors[name], rest = rest[:count], rest[count:]
         self.neutral_vector = self.emotion_vectors[NEUTRAL_EMOTION][0]
 
-    def pick(self, text: str) -> Expression:
+    def pick(self, text: str, log: bool = True) -> Expression:
         vector = self.embedding.embed_classify([text])[0]
         neutral = _cosine(vector, self.neutral_vector)
 
@@ -115,17 +129,18 @@ class ExpressionService:
         if emotion_score < EMOTION_MARGIN:
             emotion = NEUTRAL_EMOTION
 
-        print(
-            f"🎭 표현: 모션={motion or '무작위 talk'} (1위 {top_motion} {motion_score:+.3f}/{MOTION_MARGIN})"
-            f" · 감정={emotion} (1위 {top_emotion} {emotion_score:+.3f}/{EMOTION_MARGIN})"
-            f" · {text[:40]!r}",
-            flush=True,
-        )
+        if log:
+            print(
+                f"🎭 표현: 모션={motion or '무작위 talk'} (1위 {top_motion} {motion_score:+.3f}/{MOTION_MARGIN})"
+                f" · 감정={emotion} (1위 {top_emotion} {emotion_score:+.3f}/{EMOTION_MARGIN})"
+                f" · {text[:40]!r}",
+                flush=True,
+            )
         return Expression(motion, emotion, self.refs.get(emotion), motion_score, emotion_score)
 
-    def try_pick(self, text: str) -> Optional[Expression]:
+    def try_pick(self, text: str, log: bool = True) -> Optional[Expression]:
         try:
-            return self.pick(text)
+            return self.pick(text, log)
         except EmbeddingServiceError as e:
             logger.warning("표현 선택 실패, 기본 모션·음원을 씁니다: %s", e)
             return None
