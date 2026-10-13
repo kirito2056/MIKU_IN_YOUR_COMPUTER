@@ -1,7 +1,13 @@
 import { useRef, useEffect, useState } from 'react'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { VRMLoaderPlugin, VRMExpressionPresetName, VRMHumanBoneList, VRMHumanBoneName } from '@pixiv/three-vrm'
+import {
+  VRMLoaderPlugin,
+  VRMExpressionPresetName,
+  VRMHumanBoneList,
+  VRMHumanBoneName,
+  VRMLookAtBoneApplier,
+} from '@pixiv/three-vrm'
 import {
   VRMAnimationLoaderPlugin,
   VRMLookAtQuaternionProxy,
@@ -31,6 +37,17 @@ const HEAD_MAX_PITCH_RAD = THREE.MathUtils.degToRad(10)
 const LID_DOWN_START_DEG = 5
 const LID_DOWN_FULL_DEG = 45
 const LID_DOWN_MAX = 0.3
+const SACCADE_MIN_SEC = 1
+const SACCADE_MAX_SEC = 3
+const SACCADE_MIN_DEG = 2
+const SACCADE_MAX_DEG = 3
+const SACCADE_RATE = 40
+const GLANCE_MIN_SEC = 1.5
+const GLANCE_MAX_SEC = 2.5
+const GLANCE_GAP_MIN_SEC = 10
+const GLANCE_GAP_MAX_SEC = 25
+const GLANCE_FRONT_Z = 0.25
+const GLANCE_SPREAD_X = 0.15
 const MAX_MOTION_LOAD_FAILURES = 3
 
 type MotionRequest = { index: number; group: MotionGroup }
@@ -218,7 +235,42 @@ async function loadVRMAnimation(url: string): Promise<VRMAnimation> {
   return animations[0]
 }
 
-function useLookAtTarget() {
+function useEyeSaccade(vrm: VRM | null) {
+  const offset = useRef({ yaw: 0, pitch: 0 })
+  const goal = useRef({ yaw: 0, pitch: 0 })
+  const nextAt = useRef(0)
+  const clock = useRef(0)
+
+  useEffect(() => {
+    const applier = vrm?.lookAt?.applier
+    if (!(applier instanceof VRMLookAtBoneApplier)) return
+    const apply = applier.applyYawPitch
+    applier.applyYawPitch = (yaw, pitch) => apply.call(applier, yaw + offset.current.yaw, pitch + offset.current.pitch)
+    return () => {
+      applier.applyYawPitch = apply
+    }
+  }, [vrm])
+
+  useFrame((_, delta) => {
+    const applier = vrm?.lookAt?.applier
+    if (!(applier instanceof VRMLookAtBoneApplier)) return
+    clock.current += delta
+    if (clock.current >= nextAt.current) {
+      nextAt.current = clock.current + THREE.MathUtils.randFloat(SACCADE_MIN_SEC, SACCADE_MAX_SEC)
+      const angle = Math.random() * Math.PI * 2
+      const deg = THREE.MathUtils.randFloat(SACCADE_MIN_DEG, SACCADE_MAX_DEG)
+      const yawMap = applier.rangeMapHorizontalOuter
+      const pitchMap = applier.rangeMapVerticalUp
+      goal.current.yaw = Math.cos(angle) * deg * (yawMap.inputMaxValue / yawMap.outputScale)
+      goal.current.pitch = Math.sin(angle) * deg * (pitchMap.inputMaxValue / pitchMap.outputScale)
+    }
+    const k = 1 - Math.exp(-delta * SACCADE_RATE)
+    offset.current.yaw += (goal.current.yaw - offset.current.yaw) * k
+    offset.current.pitch += (goal.current.pitch - offset.current.pitch) * k
+  })
+}
+
+function useLookAtTarget(vrm: VRM | null, perched: boolean) {
   const { camera, size, gl } = useThree()
   const mouseRef = useRef<{ x: number; y: number; at: number } | null>(null)
   const ndc = useRef(new THREE.Vector2())
@@ -226,6 +278,12 @@ function useLookAtTarget() {
   const raycaster = useRef(new THREE.Raycaster())
   const plane = useRef(new THREE.Plane(new THREE.Vector3(0, 0, -1), LOOK_PLANE_Z))
   const desired = useRef(new THREE.Vector3())
+  const clock = useRef(0)
+  const glanceUntil = useRef(0)
+  const nextGlanceAt = useRef(0)
+  const glanceX = useRef(0)
+  const perchedRef = useRef(perched)
+  perchedRef.current = perched
 
   useEffect(() => {
     const canvas = gl.domElement
@@ -239,13 +297,29 @@ function useLookAtTarget() {
 
   useFrame((_, delta) => {
     if (!size?.width || !size?.height) return
+    clock.current += delta
     const mouse = mouseRef.current
-    const followCursor = mouse && performance.now() - mouse.at < CURSOR_HOLD_SEC * 1000
+    const speaking = useAvatarStore.getState().isSpeaking
+    const followCursor = !speaking && mouse && performance.now() - mouse.at < CURSOR_HOLD_SEC * 1000
+
+    if (!perchedRef.current || speaking || followCursor) {
+      glanceUntil.current = 0
+      nextGlanceAt.current = clock.current + THREE.MathUtils.randFloat(GLANCE_GAP_MIN_SEC, GLANCE_GAP_MAX_SEC)
+    } else if (clock.current >= nextGlanceAt.current) {
+      glanceUntil.current = clock.current + THREE.MathUtils.randFloat(GLANCE_MIN_SEC, GLANCE_MAX_SEC)
+      nextGlanceAt.current = glanceUntil.current + THREE.MathUtils.randFloat(GLANCE_GAP_MIN_SEC, GLANCE_GAP_MAX_SEC)
+      glanceX.current = THREE.MathUtils.randFloatSpread(GLANCE_SPREAD_X * 2)
+    }
+
     desired.current.copy(camera.position)
     if (followCursor) {
       ndc.current.set((mouse.x / size.width) * 2 - 1, -(mouse.y / size.height) * 2 + 1)
       raycaster.current.setFromCamera(ndc.current, camera)
       raycaster.current.ray.intersectPlane(plane.current, desired.current)
+    } else if (vrm && clock.current < glanceUntil.current) {
+      vrm.scene.getWorldPosition(desired.current)
+      desired.current.x += glanceX.current
+      desired.current.z += GLANCE_FRONT_Z
     }
     targetRef.current.position.lerp(desired.current, 1 - Math.exp(-delta * LOOK_FOLLOW_RATE))
   })
@@ -322,14 +396,14 @@ export function MikuModel({
   }))
   const motionBoost = useAvatarStore((s) => s.motionBoost)
   const prevMotionBoost = useRef(motionBoost)
-  const lookAtTarget = useLookAtTarget()
-
   const gltf = useLoader(VRMGLTFLoader, VRM_PATH) as {
     scene: THREE.Group
     userData: { vrm?: VRM }
   }
 
   const vrm = gltf.userData?.vrm
+  const lookAtTarget = useLookAtTarget(vrm ?? null, perched)
+  useEyeSaccade(vrm ?? null)
   const blendTarget = useIdleBlend(vrm ?? null, mixerRef, currentActionRef)
 
   const clearRestTimer = () => {
