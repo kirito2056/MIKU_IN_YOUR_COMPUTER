@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import json
+import logging
+import math
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from services.embedding_service import EmbeddingService, EmbeddingServiceError, get_embedding_service
+from services.llama_server import BACKEND_DIR
+from services.tts_service import PROJECT_ROOT, VoiceRef, resolve_project_path
+
+logger = logging.getLogger(__name__)
+
+MOTIONS_PATH = PROJECT_ROOT / "frontend" / "src" / "motions.json"
+EMOTIONS_PATH = BACKEND_DIR / "config" / "emotions.json"
+
+NEUTRAL_EMOTION = "neutral"
+SPEAKING_MOTION_GROUPS = {"talk", "special"}
+MOTION_MARGIN = 0.07
+EMOTION_MARGIN = 0.05
+
+
+@dataclass(frozen=True)
+class Expression:
+    motion: Optional[str]
+    emotion: str
+    ref: Optional[VoiceRef]
+    motion_score: float
+    emotion_score: float
+
+
+def _cosine(a: List[float], b: List[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return dot / norm if norm else 0.0
+
+
+def load_motion_cues(path: Path = MOTIONS_PATH) -> Dict[str, str]:
+    with open(path, "r", encoding="utf-8") as f:
+        motions = json.load(f)
+    return {
+        m["name"]: m["cue"]
+        for m in motions
+        if m.get("cue") and SPEAKING_MOTION_GROUPS & set(m.get("groups", []))
+    }
+
+
+def load_emotions(path: Path = EMOTIONS_PATH) -> tuple[Dict[str, str], Dict[str, VoiceRef]]:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if NEUTRAL_EMOTION not in data or not data[NEUTRAL_EMOTION].get("cue"):
+        raise ValueError(f"{path}에 '{NEUTRAL_EMOTION}' 감정의 cue가 없습니다")
+    cues: Dict[str, str] = {}
+    refs: Dict[str, VoiceRef] = {}
+    for name, entry in data.items():
+        if not entry.get("cue"):
+            continue
+        cues[name] = entry["cue"]
+        ref = entry.get("ref")
+        if not ref:
+            continue
+        wav = resolve_project_path(ref["wav"])
+        if not wav.exists():
+            logger.warning("감정 '%s' 참조 음원이 없어 기본 음원을 씁니다: %s", name, wav)
+            continue
+        refs[name] = VoiceRef(str(wav), ref.get("text", ""), ref.get("language", "ja"))
+    return cues, refs
+
+
+class ExpressionService:
+    def __init__(
+        self,
+        embedding: EmbeddingService,
+        motion_cues: Dict[str, str],
+        emotion_cues: Dict[str, str],
+        refs: Dict[str, VoiceRef],
+    ):
+        self.embedding = embedding
+        self.refs = refs
+        self.motion_names = list(motion_cues)
+        self.emotion_names = list(emotion_cues)
+        vectors = embedding.embed_classify(list(motion_cues.values()) + list(emotion_cues.values()))
+        self.motion_vectors = vectors[: len(self.motion_names)]
+        self.emotion_vectors = vectors[len(self.motion_names):]
+        self.neutral_vector = self.emotion_vectors[self.emotion_names.index(NEUTRAL_EMOTION)]
+
+    def pick(self, text: str) -> Expression:
+        vector = self.embedding.embed_classify([text])[0]
+        neutral = _cosine(vector, self.neutral_vector)
+
+        motion, motion_score = None, 0.0
+        if self.motion_names:
+            scores = [_cosine(vector, v) for v in self.motion_vectors]
+            best = max(range(len(scores)), key=scores.__getitem__)
+            motion_score = scores[best] - neutral
+            if motion_score >= MOTION_MARGIN:
+                motion = self.motion_names[best]
+
+        scores = [_cosine(vector, v) for v in self.emotion_vectors]
+        best = max(range(len(scores)), key=scores.__getitem__)
+        emotion_score = scores[best] - neutral
+        emotion = self.emotion_names[best]
+        if emotion_score < EMOTION_MARGIN:
+            emotion = NEUTRAL_EMOTION
+
+        return Expression(motion, emotion, self.refs.get(emotion), motion_score, emotion_score)
+
+    def try_pick(self, text: str) -> Optional[Expression]:
+        try:
+            return self.pick(text)
+        except EmbeddingServiceError as e:
+            logger.warning("표현 선택 실패, 기본 모션·음원을 씁니다: %s", e)
+            return None
+
+
+_expression_service: Optional[ExpressionService] = None
+_expression_lock = threading.Lock()
+
+
+def get_expression_service() -> ExpressionService:
+    global _expression_service
+    with _expression_lock:
+        if _expression_service is None:
+            emotion_cues, refs = load_emotions()
+            _expression_service = ExpressionService(
+                get_embedding_service(), load_motion_cues(), emotion_cues, refs
+            )
+        return _expression_service

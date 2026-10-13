@@ -11,7 +11,7 @@ import {
 import type { VRM } from '@pixiv/three-vrm'
 import * as THREE from 'three'
 import { useAvatarStore } from '../stores/avatarStore'
-import { MOTIONS, pickMotion, type MotionGroup } from '../motions'
+import { MOTIONS, pickMotion, pickTalkMotion, type MotionGroup } from '../motions'
 
 const ASSET_BASE = import.meta.env.BASE_URL
 const VRM_PATH = `${ASSET_BASE}models/miku_v1.vrm`
@@ -369,7 +369,12 @@ export function MikuModel({
   useEffect(() => {
     if (motionBoost === prevMotionBoost.current) return
     prevMotionBoost.current = motionBoost
-    requestMotion('talk')
+    const { speakingMotion } = useAvatarStore.getState()
+    clearRestTimer()
+    setRequest((prev) => ({
+      index: pickTalkMotion(speakingMotion, perchedRef.current, prev.index),
+      group: 'talk',
+    }))
   }, [motionBoost])
 
   useEffect(() => {

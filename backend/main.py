@@ -10,6 +10,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 load_dotenv()
 
+from services.expression_service import get_expression_service
 from services.llamacpp_service import get_llamacpp_service
 from services.memory_service import close_memory_service, get_memory_service
 from services.tts_service import get_tts_service
@@ -59,8 +60,14 @@ async def lifespan(app: FastAPI):
         print(f"⚠️  모델 로딩 실패: {e}")
         print("   API는 모델 없이 실행됩니다. /chat 엔드포인트는 사용할 수 없습니다.")
 
+    app.state.expression_service = None
     if app.state.llm_service is not None:
         await asyncio.to_thread(get_memory_service)
+        try:
+            app.state.expression_service = await asyncio.to_thread(get_expression_service)
+            print("✅ 응답 표현(모션·감정 음원) 선택 준비 완료")
+        except Exception as e:
+            print(f"⚠️  응답 표현 선택 비활성 (기본 모션·음원 사용): {e}")
 
     if os.getenv("VISION_AUTOSTART", "false").lower() == "true":
         try:

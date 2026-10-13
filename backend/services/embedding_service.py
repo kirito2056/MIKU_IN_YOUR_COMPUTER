@@ -14,6 +14,7 @@ DEFAULT_EMBED_GGUF = "models/embeddinggemma/embeddinggemma-300M-Q8_0.gguf"
 
 QUERY_PREFIX = "task: search result | query: "
 DOC_PREFIX = "title: none | text: "
+CLASSIFY_PREFIX = "task: classification | query: "
 
 EMBEDDING_DIM = 768
 
@@ -106,6 +107,9 @@ class EmbeddingService:
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         return self._embed_raw([DOC_PREFIX + t for t in texts])
+
+    def embed_classify(self, texts: List[str]) -> List[List[float]]:
+        return self._embed_raw([CLASSIFY_PREFIX + t for t in texts])
 
     def unload(self) -> None:
         self._server.stop()

@@ -5,6 +5,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional, Tuple
 
@@ -16,6 +17,13 @@ HEALTH_CACHE_TTL_S = 5.0
 
 class TTSServiceError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class VoiceRef:
+    wav_path: str
+    prompt_text: str
+    prompt_language: str
 
 
 def resolve_project_path(path: str) -> Path:
@@ -90,14 +98,18 @@ class TTSService:
         except TTSServiceError:
             return False
 
-    def build_request_url(self, text: str) -> str:
-        ref_path, prompt_text = self.resolve_ref()
+    def build_request_url(self, text: str, ref: Optional[VoiceRef] = None) -> str:
+        if ref is not None:
+            ref_path, prompt_text, prompt_language = ref.wav_path, ref.prompt_text, ref.prompt_language
+        else:
+            ref_path, prompt_text = self.resolve_ref()
+            prompt_language = self.prompt_language
         params = {
             "text": text,
             "text_language": self.text_language,
             "refer_wav_path": ref_path,
             "prompt_text": prompt_text,
-            "prompt_language": self.prompt_language,
+            "prompt_language": prompt_language,
         }
         return f"{self.base_url}/?{urllib.parse.urlencode(params)}"
 
@@ -128,12 +140,12 @@ class TTSService:
         self._health_cache = (time.monotonic(), status)
         return dict(status)
 
-    def synthesize_stream(self, text: str) -> Iterator[bytes]:
+    def synthesize_stream(self, text: str, ref: Optional[VoiceRef] = None) -> Iterator[bytes]:
         text = text.strip()
         if not text:
             raise TTSServiceError("합성할 텍스트가 비어 있습니다.")
 
-        url = self.build_request_url(text)
+        url = self.build_request_url(text, ref)
         try:
             req = urllib.request.Request(url)
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -155,8 +167,8 @@ class TTSService:
                 f"TTS API 연결 실패 ({self.base_url}). api.py 서버 실행 여부 확인."
             ) from e
 
-    def synthesize(self, text: str) -> bytes:
-        return b"".join(self.synthesize_stream(text))
+    def synthesize(self, text: str, ref: Optional[VoiceRef] = None) -> bytes:
+        return b"".join(self.synthesize_stream(text, ref))
 
 
 _tts_service: Optional[TTSService] = None

@@ -20,19 +20,21 @@ type AvatarState = {
   isSpeaking: boolean
   lipSync: LipSyncShape
   motionBoost: number
+  speakingMotion: string | null
   setSpeaking: (speaking: boolean) => void
   setLipSync: (lipSync: LipSyncShape) => void
   resetLipSync: () => void
-  triggerSpeakingMotion: () => void
+  triggerSpeakingMotion: (motion?: string | null) => void
 }
 
 export const useAvatarStore = create<AvatarState>((set) => ({
   isSpeaking: false,
   lipSync: NEUTRAL_LIPS,
   motionBoost: 0,
+  speakingMotion: null,
   setSpeaking: (isSpeaking) => set({ isSpeaking }),
   setLipSync: (lipSync) => set({ lipSync }),
   resetLipSync: () => set({ lipSync: NEUTRAL_LIPS }),
-  triggerSpeakingMotion: () =>
-    set((state) => ({ motionBoost: state.motionBoost + 1 })),
+  triggerSpeakingMotion: (motion = null) =>
+    set((state) => ({ motionBoost: state.motionBoost + 1, speakingMotion: motion })),
 }))

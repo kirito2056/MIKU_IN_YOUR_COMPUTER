@@ -94,8 +94,23 @@ async def _stream_tts_over_ws(websocket: WebSocket, text: str) -> None:
         })
         return
 
+    expression_service = getattr(websocket.app.state, "expression_service", None)
+    expression = (
+        await asyncio.to_thread(expression_service.try_pick, text)
+        if expression_service is not None
+        else None
+    )
+    if expression is not None:
+        await websocket.send_json({
+            "type": "expression",
+            "motion": expression.motion,
+            "emotion": expression.emotion,
+        })
+
     try:
-        audio = await asyncio.to_thread(tts_service.synthesize, text)
+        audio = await asyncio.to_thread(
+            tts_service.synthesize, text, expression.ref if expression else None
+        )
     except TTSServiceError as e:
         await websocket.send_json({"type": "tts_error", "message": str(e)})
         return

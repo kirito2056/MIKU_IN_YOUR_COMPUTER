@@ -1,0 +1,30 @@
+{
+  "neutral": {
+    "cue": "평범하게 대답하거나 정보를 알려주는 담담한 말",
+    "ref": null
+  },
+  "excited": {
+    "cue": "신나고 들떠서 기뻐하며 환호하는 밝은 말투",
+    "ref": {
+      "wav": "voice/datasets/pjsk_miku/story/event_82_06__voice_ev_wonder_11_06_40_21_wonder.wav",
+      "text": "やったー！　すっごく楽しかったね～っ☆",
+      "language": "ja"
+    }
+  },
+  "gentle": {
+    "cue": "상대를 다정하게 위로하고 걱정해 주는 차분한 말투",
+    "ref": {
+      "wav": "voice/datasets/pjsk_miku/story/event_18_02__voice_ev_shuffle_06_02_37_21_band.wav",
+      "text": "ふふ、どういたしまして。応援してるよ",
+      "language": "ja"
+    }
+  },
+  "sad": {
+    "cue": "속상하고 시무룩해서 풀이 죽은 우울한 말투",
+    "ref": {
+      "wav": "voice/datasets/pjsk_miku/story/wl_piapro_01_12__voice_ev_wl_piapro_01_12_42_21_night.wav",
+      "text": "何ができるか、わからないけど……",
+      "language": "ja"
+    }
+  }
+}

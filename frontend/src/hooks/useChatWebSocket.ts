@@ -26,6 +26,7 @@ type ServerMessage =
   | { type: 'audio_chunk'; data: string }
   | { type: 'audio_end' }
   | { type: 'tts_error'; message: string }
+  | { type: 'expression'; motion: string | null; emotion: string }
 
 export type StreamCallbacks = {
   onStart?: () => void
@@ -56,6 +57,7 @@ export function useChatWebSocket() {
   const turnRef = useRef<Turn | null>(null)
   const abandonedTurn = useRef<{ withTts: boolean } | null>(null)
   const audioChunksRef = useRef<string[]>([])
+  const pendingMotion = useRef<string | null>(null)
   const playbackId = useRef(0)
   const lastServerError = useRef<string | null>(null)
   const unmounted = useRef(false)
@@ -175,10 +177,14 @@ export function useChatWebSocket() {
           turn.callbacks?.onEnd?.(data.message)
           if (!turn.withTts) endTurn()
           return
+        case 'expression':
+          pendingMotion.current = data.motion
+          return
         case 'audio_start':
           stopAudio()
           setTtsError(null)
-          useAvatarStore.getState().triggerSpeakingMotion()
+          useAvatarStore.getState().triggerSpeakingMotion(pendingMotion.current)
+          pendingMotion.current = null
           return
         case 'audio_chunk':
           audioChunksRef.current.push(data.data)
@@ -280,6 +286,7 @@ export function useChatWebSocket() {
       }
 
       setTtsError(null)
+      pendingMotion.current = null
       const withTts = options?.withTts ?? false
 
       return new Promise((resolve, reject) => {

@@ -64,3 +64,25 @@ backend\models\GPT-SoVITS-v3\venv\Scripts\python.exe backend\scripts\sovits_v3_t
 - 음소열의 `UNK`는 억양구 경계 `#`가 기호 목록에 없어서 생긴다. 추론도 똑같이 처리하므로 무시한다.
 
 **s1을 DDP 없이 돌리는 이유**: venv의 torch 2.10(Windows, cu128)은 gloo를 libuv 없이 빌드했고 TCP 전송도 없다. `USE_LIBUV=0`이면 `makeDeviceForHostname(): unsupported gloo device`, 켜면 "built without libuv support"로 실패해서 `s1_train.py`의 `DDPStrategy`가 초기화되지 않는다. GPU가 한 장이라 `sovits_v3_s1_single_gpu.py`가 `DDPStrategy`를 `SingleDeviceStrategy`로, `bucket_sampler`가 부르는 `dist.get_world_size`/`get_rank`를 1/0으로 바꿔 끼운 뒤 `s1_train.py`를 실행한다. 원본 코드는 건드리지 않는다.
+
+### 4.3 감정별 참조 음원
+
+GPT-SoVITS는 참조 음원의 말투를 따라간다. 그래서 응답 감정에 맞는 참조 음원을 골라 합성한다 (`backend/services/expression_service.py`, 설정 `backend/config/emotions.json`).
+
+- 흐름: LLM 응답이 끝나면(`stream_end`) 응답 전체를 TTS로 한 번에 합성한다. 그 직전에 응답을 한 번 임베딩해 감정과 말하기 모션(`docs/frontend/character.md`)을 같이 고른다. 실측 약 16ms라 합성 지연에 비하면 무시할 수준.
+- 감정은 4종: `neutral`(평소), `excited`(신남), `gentle`(차분·다정), `sad`(시무룩). 각 감정의 `cue` 문장 임베딩과 응답 임베딩의 유사도를 보고, 1등 감정이 `neutral`보다 `EMOTION_MARGIN = 0.05` 이상 높을 때만 그 감정을 쓴다.
+  - 근거 (2026-10-13, 실서버 28문장): 평범한 대사는 최고 +0.047, 맞게 걸린 감정은 +0.065~+0.267. 놓친 것은 "힘들었지? 마스터는 충분히 잘하고 있어"(gentle인데 +0.005로 neutral) 하나.
+- `neutral`은 `ref`가 `null`이라 기존 `TTS_REF_WAV_PATH`/`TTS_PROMPT_TEXT`(현재 band 대사 "私は、もちろんいいよ。それでみんなの助けになるなら")를 그대로 쓴다. 감정 음원 파일이 없거나 임베딩 서버가 죽어 있어도 이 기본값으로 돌아간다.
+
+| 감정 | 유닛 | 파일 (`voice/datasets/pjsk_miku/story/`) | 대사 | 길이 |
+| --- | --- | --- | --- | --- |
+| neutral | band | `TTS_REF_WAV_PATH` (`event_69_02__voice_ev_band_10_02_61_21_band.wav`) | 私は、もちろんいいよ。それでみんなの助けになるなら | 4.44s |
+| excited | wonder | `event_82_06__voice_ev_wonder_11_06_40_21_wonder.wav` | やったー！　すっごく楽しかったね～っ☆ | 3.67s |
+| gentle | band | `event_18_02__voice_ev_shuffle_06_02_37_21_band.wav` | ふふ、どういたしまして。応援してるよ | 3.95s |
+| sad | night | `wl_piapro_01_12__voice_ev_wl_piapro_01_12_42_21_night.wav` | 何ができるか、わからないけど…… | 3.93s |
+
+- 고른 기준: 매니페스트 대사와 wav 길이만 봤다(오디오는 듣지 않음). 3~5초, 대사 하나로 끝나고, 『』(전화·회상 연출)나 （）(속마음) 대사는 뺐다. sad는 차분한 night 미쿠의 말끝 흐리는 대사.
+- **청취 확인은 하진이 한다.** 잡음·BGM·다른 캐릭터 목소리가 섞였거나 말투가 안 맞으면 `emotions.json`의 `wav`/`text`만 바꾸면 된다. 후보:
+  - excited: `event_105_03__voice_ev_shuffle_35_03_55_21_wonder.wav` "わあ、いいね！　やろうやろーう！" (3.61s), `event_173_07__voice_ev_band_21_07_25_21_piapro.wav` "想いをこめて歌うから、今日は楽しんでいってね！" (3.8s, piapro)
+  - gentle: `event_83_01__voice_ev_band_12_01_16_21_band.wav` "たくさんの人に聴いてもらえて、よかったね" (3.39s)
+  - sad: `wl_piapro_01_12__voice_ev_wl_piapro_01_12_35_21_night.wav` "静かで、誰もいなくて……" (3.66s)
