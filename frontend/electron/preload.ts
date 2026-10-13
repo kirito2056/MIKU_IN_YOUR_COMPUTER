@@ -12,4 +12,7 @@ contextBridge.exposeInMainWorld('miku', {
       ipcRenderer.removeListener('miku:perch-target', listener);
     };
   },
+  setPerchFeet: (feet: { id: string; from: number; to: number }) => {
+    ipcRenderer.send('miku:perch-feet', feet);
+  },
 });

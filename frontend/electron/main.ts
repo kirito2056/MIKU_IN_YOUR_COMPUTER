@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, net, protocol, screen } from 'electron';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { getForegroundWindowRect } from './foregroundWindow';
+import { coveredRatio, getForegroundWindowRect, isWindowShown, type WindowRect } from './foregroundWindow';
 
 const isDev =
   process.env.MIKU_DEV === '1' ||
@@ -14,10 +14,18 @@ const APP_INDEX_URL = `${APP_SCHEME}://${APP_HOST}/index.html`;
 const DIST_DIR = path.resolve(__dirname, '..');
 const CLICK_THROUGH_CHANNEL = 'miku:set-click-through';
 const PERCH_TARGET_CHANNEL = 'miku:perch-target';
+const PERCH_FEET_CHANNEL = 'miku:perch-feet';
 const PERCH_POLL_MS = 150;
+const COVER_STRIP_DIP = 12;
+const COVER_RATIO = 0.5;
+const COVER_DEBOUNCE_MS = 300;
+const DROP_HOLD_MS = 1000;
 
-type PerchTarget = { id: string; left: number; top: number; right: number };
+type PerchBlock = 'minimized' | 'maximized' | 'covered';
+type PerchTarget = { id: string; left: number; top: number; right: number; blocked?: PerchBlock };
+type PerchFeet = { id: string; from: number; to: number };
 let currentPerchTarget: PerchTarget | null = null;
+let perchFeet: PerchFeet | null = null;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -121,10 +129,47 @@ function watchPerchTarget(win: BrowserWindow) {
   if (process.platform !== 'win32') return;
   const ownHwnd = win.getNativeWindowHandle().readBigUInt64LE(0);
   let last = '';
+  let standing: PerchTarget | null = null;
+  let hold: { target: PerchTarget; until: number } | null = null;
+  let coveredSince: { id: string; at: number } | null = null;
+
+  const send = (target: PerchTarget | null) => {
+    const serialized = JSON.stringify(target);
+    if (serialized === last) return;
+    last = serialized;
+    currentPerchTarget = target;
+    win.webContents.send(PERCH_TARGET_CHANNEL, target);
+  };
+
+  const isCovered = (found: WindowRect, scale: number, now: number) => {
+    const feet = perchFeet?.id === found.id ? perchFeet : null;
+    const strip = feet && {
+      left: found.left + Math.round(feet.from * scale),
+      right: found.left + Math.round(feet.to * scale),
+      top: found.top,
+      bottom: found.top + Math.round(COVER_STRIP_DIP * scale),
+    };
+    if (!strip || coveredRatio(found.id, ownHwnd, strip) < COVER_RATIO) {
+      coveredSince = null;
+      return false;
+    }
+    if (coveredSince?.id !== found.id) coveredSince = { id: found.id, at: now };
+    return now - coveredSince.at >= COVER_DEBOUNCE_MS;
+  };
+
   const timer = setInterval(() => {
     if (win.isDestroyed()) return;
+    const now = Date.now();
+    if (hold && now < hold.until) return;
+    hold = null;
     const found = getForegroundWindowRect(ownHwnd);
     if (found === 'self') return;
+    if (standing && found?.id !== standing.id && !isWindowShown(standing.id)) {
+      hold = { target: { ...standing, blocked: 'minimized' }, until: now + DROP_HOLD_MS };
+      standing = null;
+      send(hold.target);
+      return;
+    }
     let target: PerchTarget | null = null;
     if (found) {
       const dip = screen.screenToDipRect(null, {
@@ -133,25 +178,33 @@ function watchPerchTarget(win: BrowserWindow) {
         width: found.right - found.left,
         height: found.bottom - found.top,
       });
-      moveToDisplay(win, screen.getDisplayMatching(dip));
+      const display = screen.getDisplayMatching(dip);
+      moveToDisplay(win, display);
       const bounds = win.getBounds();
       const left = dip.x - bounds.x;
       const top = dip.y - bounds.y;
       const right = left + dip.width;
       if (right > 0 && left < bounds.width && top >= 0 && top < bounds.height) {
         target = { id: found.id, left: Math.round(left), top: Math.round(top), right: Math.round(right) };
+        if (found.maximized) target.blocked = 'maximized';
+        else if (isCovered(found, display.scaleFactor, now)) target.blocked = 'covered';
       }
     }
-    const serialized = JSON.stringify(target);
-    if (serialized === last) return;
-    last = serialized;
-    currentPerchTarget = target;
-    win.webContents.send(PERCH_TARGET_CHANNEL, target);
+    standing = target && !target.blocked ? target : null;
+    send(target);
   }, PERCH_POLL_MS);
   win.on('closed', () => clearInterval(timer));
 }
 
 ipcMain.handle(PERCH_TARGET_CHANNEL, () => currentPerchTarget);
+
+ipcMain.on(PERCH_FEET_CHANNEL, (_event, feet: unknown) => {
+  if (typeof feet !== 'object' || feet === null) return;
+  const { id, from, to } = feet as Record<string, unknown>;
+  if (typeof id !== 'string' || typeof from !== 'number' || typeof to !== 'number') return;
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return;
+  perchFeet = { id, from, to };
+});
 
 ipcMain.on(CLICK_THROUGH_CHANNEL, (event, ignore: unknown) => {
   if (typeof ignore !== 'boolean') return;
