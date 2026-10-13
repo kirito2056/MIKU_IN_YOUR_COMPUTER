@@ -1,6 +1,6 @@
 # Idle Behavior & 컨텍스트 인지 반응 (Ambient Life)
 
-> 상태: 기획 (2026-07-17). **L1(시간 기반 선제 발화) 구현 (2026-10-13)** — §7. L2·L3는 미구현.
+> 상태: 기획 (2026-07-17). **L1(시간 기반 선제 발화) 구현 (2026-10-13)** — §7. **L2(활동 감지: 자리 비움·복귀·집중) 구현 (2026-10-14)** — §8. L3는 미구현.
 
 ## 1. 목적
 
@@ -136,5 +136,81 @@ L3의 데이터 소스는 전부 **읽기 전용 플러그인**으로 붙인다.
 ### 7.8 남은 것
 
 - 콧노래(유휴 시 humming)·하품 모션 등 LLM 없는 행동은 미구현 (모션 지시 메시지가 생기면 트리거에 붙일 것).
-- 부재 판정이 "마스터 최근 발화"뿐 — L2(입력 유무·웹캠 얼굴 이탈)가 붙으면 그걸로 억제·교체.
+- ~~부재 판정이 "마스터 최근 발화"뿐~~ → L2(§8)가 자리 비움·집중 중 L1을 억제한다. "마스터 최근 발화" 조건(`active_within_s`)은 입력 감지가 안 되는 환경을 위해 그대로 둔다.
 - 트리거 설정은 코드 상수. 문구를 자주 바꾸게 되면 JSON으로 분리.
+
+## 8. L2 구현 — 활동 감지 (2026-10-14)
+
+구현: `backend/services/idle_service.py`(상태 머신 `next_activity`·반응 선택 `choose_reaction`·빈도 제한 `reaction_blocked_reason`, 전부 순수 함수 + 입력 시각 읽기 `system_input_idle_s`), `backend/routers/chat.py`(연결별 `_activity_loop`), `backend/services/vision_service.py`(`face_present()`), `backend/routers/idle.py`(디버그 엔드포인트). 프론트는 `useChatWebSocket`(`activity` 메시지 → `avatarStore.drowsy`)과 `MikuModel`(조는 자세).
+
+### 8.1 감지 소스
+
+| 소스 | 읽는 법 | 없을 때 |
+|---|---|---|
+| OS 마지막 입력 | 백엔드가 `GetLastInputInfo`를 ctypes로 직접 호출 (Windows 전용, 키보드·마우스 전체) | Windows가 아니면 `None` |
+| 웹캠 얼굴 | 비전 서비스가 실행 중이고 상태가 5초 이내면 디바운스된 얼굴 유무(`_face_present`, 1초 디바운스) | 비전 꺼짐·멈춤이면 `None` |
+
+- **입력 감지를 백엔드에 둔 이유**: 백엔드와 마스터가 같은 Windows PC에 있다는 전제는 비전(백엔드가 웹캠을 직접 캡처)과 같다. Electron `powerMonitor.getSystemIdleTime()`→IPC→WS로 보고하는 경로는 메인·preload·렌더러·WS 프로토콜을 다 건드려야 하고, 브라우저(Vite만 띄운 상태)에서는 동작하지 않는다. `GetLastInputInfo`는 호출 하나라 2초마다 불러도 비용이 없다. 원격 클라이언트(`09_mobile_platform.md`)가 생기면 그때 클라이언트 보고 경로를 추가한다.
+- 웹캠의 `face_appeared`/`face_disappeared` 이벤트는 한 프레임짜리 플래그라 2초 폴링으로는 놓친다. 대신 디바운스된 얼굴 유무를 매 tick 읽고, 이전 tick과 비교해 등장(False→True)을 판정한다.
+- 두 소스가 모두 `None`이면 상태는 `unknown` — 아무것도 억제하지 않고 L1은 예전처럼 동작한다.
+
+### 8.2 상태 머신 (`next_activity`, 2초 tick)
+
+| 상태 | 조건 |
+|---|---|
+| `active` | 기본. 입력이 있거나, 입력이 없어도 웹캠에 얼굴이 보임(영상 시청 등) |
+| `focused` | 입력 공백이 `focus_break_s`(3분) 미만으로 이어진 연속 구간이 `focus_s`(45분) 이상 |
+| `away` | 입력 없음 `away_s`(5분) 이상 + 얼굴 없음(웹캠이 켜져 있으면 얼굴도 `face_absent_s`(1분) 이상 안 보여야 함). 입력을 못 읽으면 얼굴만으로 5분 |
+| `unknown` | 입력·얼굴 둘 다 모름 |
+
+- **복귀**: `away`에서 그 상태가 된 시점 이후의 입력이 잡히거나, 얼굴이 없다가(False) 보이면(True) `active`로 돌아가며 `return` 이벤트(부재 시간 = 마지막 흔적 → 지금). 마지막 흔적은 마지막 입력과 얼굴이 사라진 시각 중 늦은 쪽.
+- **집중 끝**: `focused`에서 입력이 `focus_break_s` 끊기면 `active`로 돌아가며 `focus_end` 이벤트(집중 시간 = 연속 구간 시작 → 마지막 입력).
+- 웹캠이 켜져 있으면 얼굴이 보이는 한 `away`가 되지 않는다. 고개를 돌려 잠깐 얼굴을 놓쳐도 1분은 버틴다.
+- 상태가 바뀔 때마다 프론트에 `{"type": "activity", "state": ...}`를 보낸다(연결 직후 첫 판정 포함).
+
+### 8.3 반응
+
+| 상황 | 반응 | LLM |
+|---|---|---|
+| `away` 진입 | 프론트가 조는 자세(§8.5). 말은 걸지 않는다 | X |
+| 복귀 (부재 `return_greet_s` = 10분 미만) | 깨어나기만 | X |
+| 복귀 (10분 이상) | 깨어나고 반겨줌. `return` 트리거로 L1과 같은 `speak_proactively` 경로(대사 + TTS) | O |
+| `focused` | L1 선제 발화 억제(`blocked = "focused"`). 겉모습 변화 없음 | — |
+| 집중 끝 | "고생했어" 한마디(`focus_end` 트리거). 웹캠에 얼굴이 없으면(자리를 뜸) 생략. `IDLE_FOCUS_END_TALK=false`로 끔 | O |
+| `away` 중 | L1 선제 발화 억제(`blocked = "away"`) | — |
+
+- 지문: `return`은 `(지금은 {clock}. 마스터가 {away} 동안 자리를 비웠다가 방금 돌아와 다시 컴퓨터 앞에 앉았다)`, `focus_end`는 `(지금은 {clock}. 마스터가 {focus} 내내 쉬지 않고 집중하다가 방금 손을 멈추고 쉬고 있다)`. 시각을 넣어 "점심 먹고 왔어?"처럼 시간대와 엮을 여지를 둔다. 실서버 대사 품질은 아직 미측정.
+- 대화 기록 처리는 L1과 같다(§7.5). `metadata.proactive`가 `return`/`focus_end`.
+
+### 8.4 빈도 제한
+
+| 반응 | 따르는 제한 |
+|---|---|
+| `return` | 자체 제한만: 직전 `return` 발화 후 `return_min_gap_s`(30분), 하루 `max_returns_per_day`(4회, 하루 경계 05:00). 응답 생성 중이면 건너뜀 |
+| `focus_end` | L1 제한 전부: `max_unanswered`, `min_quiet_s`(마스터·미쿠 마지막 발화 후 10분), `max_per_hour`, `max_per_day` |
+
+- `return`이 L1 제한(시간당 1회·답 없으면 침묵)을 무시하는 이유: 가장 반가워야 할 순간이 L1 직후와 겹치기 쉽다. 예) 12:20 점심 잔소리 → 마스터가 대답 없이 밥 먹으러 감 → 13:00 복귀. L1 규칙을 따르면 `unanswered`·`hourly_limit`에 걸려 아무 말도 못 한다. 자리를 비웠다 온 건 새 만남이라 별도로 센다.
+- 대신 `return`도 발화 이력에 남으므로 L1의 시간당·하루 상한과 `unanswered`에 그대로 잡힌다 — 반겨준 뒤 대답이 없으면 L1은 다시 말을 걸지 않는다.
+- `focus_end`는 선택 기능이라 가장 보수적으로 L1 제한을 모두 따른다.
+
+### 8.5 프론트 — 조는 자세
+
+- 모델(`miku_v1.vrm`, VRM 0.x)의 표정은 Neutral·A·I·U·E·O·Blink(_L/_R)·Angry·Fun·Joy·Sorrow·Surprised뿐이고 `Sleep`이 없다 (`docs/frontend/character.md`의 `Sleep`은 계획). 그래서 기존 쉬는 자세 파라미터로 만든다.
+- `drowsy` 가중치를 2.5초에 걸쳐 0→1(깰 때는 0.6초에 1→0). 가중치만큼 Blink를 0.85까지 내리고 깜빡임을 멈춘다, 고개(0.2rad)·목(0.12)·척추(0.05)를 앞으로 숙인다, 5초 주기로 고개가 천천히 떨어졌다가 퍼뜩 올라오는 꾸벅임(+0.14rad)을 얹는다, 시선은 커서를 무시하고 발 앞을 본다(창 위 내려다보기와 같은 지점).
+- 조는 동안 새 `idle` VRMA 모션을 시작하지 않는다(휴식 타이머가 다시 미뤄짐). 말하기 모션은 그대로 — 복귀 인사는 `active`가 먼저 오고 그다음 발화가 시작되므로 깬 뒤에 말한다.
+- 연결이 끊기면 깨운다.
+
+### 8.6 디버그·테스트
+
+- env (`backend/.env.example`): `IDLE_ACTIVITY`(기본 true), `IDLE_AWAY_S`(300), `IDLE_FOCUS_S`(2700), `IDLE_FOCUS_BREAK_S`(180), `IDLE_RETURN_GREET_S`(600), `IDLE_FOCUS_END_TALK`(true). 서버 재시작 필요.
+- `GET /api/idle/state`: 최상위 `activity_enabled`·`thresholds`, 연결별 `activity`(`mode`, `since`, `input_idle_min`, `face`, `streak_min`(연속 입력 분), `away_min`, `return_blocked`). L1 `blocked`에 `away`/`focused`가 추가됨.
+- `POST /api/idle/activity?state=away|focused|active&minutes=N` (`X-Miku-Client: 1`): 모든 연결의 상태를 강제로 바꾼다. `away`는 "N분(기본 30) 전부터 비웠음"으로 두고 3초 유예 뒤의 입력부터 복귀로 본다(curl을 친 Enter 키가 바로 복귀로 잡히지 않게). `focused`는 연속 구간이 N분(기본 `focus_s`+1분) 전부터 이어진 것으로 둔다. 이후는 실제 입력으로 상태 머신이 다시 판정한다.
+- 단위 테스트: `test_activity.py`(상태 전이·복귀·집중·강제 상태·반응 선택·빈도 제한·L1 억제), `test_idle_ws.py`의 `ActivityWebSocketTest`(가짜 입력으로 away → 복귀 인사 WS 흐름, 디버그 엔드포인트).
+
+### 8.7 남은 것
+
+- 자리 비움 중 "화면 여기저기 돌아다니다 복귀 순간 제자리로 뛰어오기"(§3 예시)는 이동 시스템이 없어 미구현. 지금은 제자리에서 졸기만.
+- 같은 코드 줄만 오래 보기("막혔지?")는 화면 인식(Eye2)이 필요해 미착수.
+- 집중 중 겉모습(구석에서 꾸벅꾸벅)도 미구현 — 집중 중엔 방해하지 않는 게 우선이라 지금은 L1 억제만.
+- 화면 잠금·절전에서 돌아왔을 때 `GetLastInputInfo`가 어떻게 보이는지는 아직 실측하지 않았다.
+- 실서버에서 복귀 인사·"고생했어" 대사 품질 미측정.

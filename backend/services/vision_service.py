@@ -225,6 +225,12 @@ class VisionService:
                 return None
             return f"[시각] 웹캠: {self._state.summary}."
 
+    def face_present(self, max_age_sec: float = 5.0) -> Optional[bool]:
+        with self._lock:
+            if self._state is None or time.time() - self._state_at > max_age_sec:
+                return None
+            return self._face_present
+
     def get_preview_jpeg(self) -> Optional[bytes]:
         with self._lock:
             return self._preview_jpeg

@@ -17,7 +17,7 @@ VRM 표준 블렌드쉐이프(Morph Targets)를 사용하여 감정과 립싱크
 ### B. 감정 표현 (Emotion Presets)
 -   **Basic**: `Neutral`, `Happy`, `Angry`, `Sorrow`, `Fun`.
 -   **Custom**:
-    -   `Sleep` (눈 감고 평온).
+    -   `Sleep` (눈 감고 평온). — 계획. 지금 쓰는 `miku_v1.vrm`에는 없다(표정: Neutral·A·I·U·E·O·Blink·Blink_L·Blink_R·Angry·Fun·Joy·Sorrow·Surprised). 조는 표현은 아래 "졸기"처럼 Blink와 쉬는 자세로 만든다.
     -   `Surprised` (눈 크게, 입 벌림).
     -   `Mence` (죽은 눈 - 얀데레/협박 모드).
 
@@ -43,6 +43,7 @@ VRM 표준 블렌드쉐이프(Morph Targets)를 사용하여 감정과 립싱크
     -   눈 떨림 (`useEyeSaccade`): 1~3초마다 눈 뼈 기준 2~3°만큼 아무 방향으로 눈을 옮긴다(빠르게, 비율 40). 이 모델은 시선 90°를 눈 뼈 10°로 줄여 쓰기 때문에 시선 목표를 3° 흔들면 눈이 0.3°밖에 안 돈다. 그래서 lookAt 목표가 아니라 `VRMLookAtBoneApplier.applyYawPitch`에 들어가는 각도에 (rangeMap 비율로 늘린) 오프셋을 더한다. `vrm.lookAt.yaw/pitch`는 그대로라 머리 따라가기와 눈꺼풀 내리기는 떨림에 반응하지 않는다. 커서는 창 전체에서 받고, 미쿠 앞 `z=0.6` 평면에 투영한다. 예전에는 미쿠와 같은 깊이인 `z=0` 평면에 찍어서 사용자 대신 자기 가슴께나 옆을 봤다.
     -   모델의 눈 뼈는 최대 10°까지만 돈다(`lookAtHorizontal*/Vertical*.yRange = 10`). 눈만으로는 티가 안 나서 머리가 시선 방향의 30%를 따라간다(좌우 최대 15°, 위아래 최대 10°). lookAt의 yaw/pitch는 현재 머리 기준이라, 지금 머리 각도를 더해 전체 방향을 구한 뒤 30%를 목표로 둔다.
     -   아래를 볼 때는 눈 뼈가 7° 넘게 돌아도 화면에서 거의 안 보였다. 모델에 LookDown 표정이 없어서, 아래를 보는 만큼 눈꺼풀을 내린다(Blink 최대 0.3, 5°부터 45°까지).
+-   **졸기 (`useDoze`)**: 백엔드가 마스터 자리 비움(`activity: away`)을 알리면 `avatarStore.drowsy`가 켜진다 (`docs/planning/10_idle_behavior.md` §8). 가중치를 2.5초에 걸쳐 올려(깰 때 0.6초) Blink 0.85·깜빡임 멈춤, 고개 0.2·목 0.12·척추 0.05rad 앞으로 숙임, 5초마다 고개가 천천히 떨어졌다 퍼뜩 올라오는 꾸벅임(+0.14rad)을 쉬는 자세(`idleEulers`)에 얹는다. 시선은 커서를 무시하고 발 앞. 조는 동안은 새 `idle` 모션을 시작하지 않는다.
 -   **Layered Animation** (계획):
     -   *하체*: 걷기/뛰기.
     -   *상체*: 손 흔들기/가리키기 (하체 동작 유지).

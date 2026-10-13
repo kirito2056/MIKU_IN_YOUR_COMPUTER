@@ -5,7 +5,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from threading import Event, Thread
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from fastapi import (
     APIRouter,
@@ -19,15 +19,20 @@ from pydantic import ValidationError
 
 from schemas.chat import ChatRequest, ChatResponse
 from services.idle_service import (
+    ActivitySample,
     IdlePolicy,
     IdleState,
     IdleTrigger,
+    choose_reaction,
     choose_trigger,
     get_idle_clock,
     load_policy,
+    next_activity,
+    reaction_blocked_reason,
     register_session,
     render_cue,
     situation_block,
+    system_input_idle_s,
     unregister_session,
 )
 from services.memory_service import Conversation, get_memory_service, today_line
@@ -230,6 +235,8 @@ class WsSession:
     conversation: Optional[Conversation] = None
     with_tts: bool = True
     use_memory: bool = True
+    reported_mode: Optional[str] = None
+    tasks: set = field(default_factory=set)
 
     @property
     def busy(self) -> bool:
@@ -246,10 +253,10 @@ async def _session_conversation(session: WsSession) -> Optional[Conversation]:
 
 
 async def _proactive_messages(
-    session: WsSession, trigger: IdleTrigger, now: datetime
+    session: WsSession, trigger: IdleTrigger, now: datetime, values: Optional[Mapping[str, str]]
 ) -> Tuple[Optional[Conversation], List[Dict[str, str]]]:
-    situation = situation_block(trigger, now, session.idle)
-    cue = render_cue(trigger, now, session.idle)
+    situation = situation_block(trigger, now, session.idle, values)
+    cue = render_cue(trigger, now, session.idle, values)
     try:
         memory = await _session_conversation(session)
         if memory is not None:
@@ -266,7 +273,12 @@ async def _proactive_messages(
     ]
 
 
-async def speak_proactively(session: WsSession, trigger: IdleTrigger, policy: IdlePolicy) -> bool:
+async def speak_proactively(
+    session: WsSession,
+    trigger: IdleTrigger,
+    policy: IdlePolicy,
+    values: Optional[Mapping[str, str]] = None,
+) -> bool:
     if session.busy:
         return False
     async with session.lock:
@@ -275,7 +287,7 @@ async def speak_proactively(session: WsSession, trigger: IdleTrigger, policy: Id
             return False
         clock = get_idle_clock()
         now = clock.now()
-        memory, messages = await _proactive_messages(session, trigger, now)
+        memory, messages = await _proactive_messages(session, trigger, now, values)
         session.idle.on_proactive(now, trigger.id)
         await websocket.send_json({"type": "proactive_start", "trigger": trigger.id})
         try:
@@ -308,6 +320,53 @@ async def _idle_loop(session: WsSession, policy: IdlePolicy) -> None:
             await speak_proactively(session, trigger, policy)
         except Exception:
             logger.exception("선제 발화 실패 (%s)", trigger.id)
+
+
+def _activity_sample(now: datetime) -> ActivitySample:
+    return ActivitySample(
+        now=now,
+        input_idle_s=system_input_idle_s(),
+        face=get_vision_service().face_present(),
+    )
+
+
+async def _react(
+    session: WsSession, trigger: IdleTrigger, policy: IdlePolicy, values: Mapping[str, str]
+) -> None:
+    try:
+        await speak_proactively(session, trigger, policy, values)
+    except Exception:
+        logger.exception("활동 반응 발화 실패 (%s)", trigger.id)
+
+
+async def _activity_loop(session: WsSession, policy: IdlePolicy) -> None:
+    clock = get_idle_clock()
+    while True:
+        now = clock.now()
+        try:
+            sample = await asyncio.to_thread(_activity_sample, now)
+        except Exception:
+            logger.exception("활동 상태 수집 실패")
+            sample = ActivitySample(now=now, input_idle_s=None, face=None)
+        activity, event = next_activity(session.idle.activity, sample, policy)
+        session.idle.activity = activity
+        if activity.mode != session.reported_mode:
+            session.reported_mode = activity.mode
+            try:
+                await session.websocket.send_json({"type": "activity", "state": activity.mode})
+            except Exception:
+                return
+        reaction = choose_reaction(event, activity, policy) if event is not None else None
+        if reaction is not None:
+            trigger, values = reaction
+            blocked = reaction_blocked_reason(now, session.idle, policy, trigger, busy=session.busy)
+            if blocked is None:
+                task = asyncio.create_task(_react(session, trigger, policy, values))
+                session.tasks.add(task)
+                task.add_done_callback(session.tasks.discard)
+            else:
+                logger.info("활동 반응 건너뜀 (%s: %s)", trigger.id, blocked)
+        await asyncio.sleep(policy.activity_tick_s)
 
 
 async def _handle_chat(session: WsSession, data: dict) -> None:
@@ -433,6 +492,9 @@ async def websocket_endpoint(websocket: WebSocket):
     policy = load_policy()
     register_session(session)
     idle_task = asyncio.create_task(_idle_loop(session, policy)) if policy.enabled else None
+    activity_task = (
+        asyncio.create_task(_activity_loop(session, policy)) if policy.activity_enabled else None
+    )
     try:
         while True:
             raw = await websocket.receive_text()
@@ -480,8 +542,9 @@ async def websocket_endpoint(websocket: WebSocket):
             pass
     finally:
         unregister_session(session)
-        if idle_task is not None:
-            idle_task.cancel()
+        for task in (idle_task, activity_task, *session.tasks):
+            if task is not None:
+                task.cancel()
         if session.conversation is not None:
             Thread(target=session.conversation.close, args=(llm_service,), daemon=True).start()
 

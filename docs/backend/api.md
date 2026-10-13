@@ -8,7 +8,7 @@
 - 인증 헤더 없음. CORS·WebSocket 모두 **Origin 허용 목록**으로 검사 (`ALLOWED_ORIGINS`, 비우면 `http://localhost:5173`, `http://127.0.0.1:5173`, `app://miku`).
 - WS 연결은 Origin 헤더가 없거나 허용 목록에 없으면 1008로 닫는다.
 - `Host` 헤더는 `127.0.0.1`·`localhost`만 받는다 (`TrustedHostMiddleware`, 그 외 400). DNS 리바인딩 차단용.
-- 비전 제어(`POST /api/vision/start|stop|cameras`)·선제 발화 강제 실행(`POST /api/idle/trigger`)은 `X-Miku-Client: 1` 헤더가 없으면 403. 커스텀 헤더라 다른 출처에서는 CORS 프리플라이트를 통과해야만 보낼 수 있다.
+- 비전 제어(`POST /api/vision/start|stop|cameras`)·선제 발화 강제 실행(`POST /api/idle/trigger`)·활동 상태 강제(`POST /api/idle/activity`)는 `X-Miku-Client: 1` 헤더가 없으면 403. 커스텀 헤더라 다른 출처에서는 CORS 프리플라이트를 통과해야만 보낼 수 있다.
 
 ### REST
 | 메서드 | 경로 | 설명 |
@@ -24,7 +24,8 @@
 | GET | `/api/vision/preview` | 분석 프레임 MJPEG 스트림 |
 | GET | `/api/vision/state` | 최신 Eye1 분석 결과 |
 | GET | `/vision` | 비전 모니터 페이지 (`static/vision_monitor.html`) |
-| GET | `/api/idle/state` | 유휴 선제 발화 상태: `enabled`, `now`(가짜 시각 반영), `triggers`, 연결별 `sessions`(`last_user_at`, `last_miku_at`, `unanswered`, `history`, `blocked`(차단 사유: `disabled`/`busy`/`no_user_yet`/`unanswered`/`recent_activity`/`hourly_limit`/`daily_limit`), `next_trigger`) |
+| GET | `/api/idle/state` | 유휴 선제 발화 상태: `enabled`, `activity_enabled`, `now`(가짜 시각 반영), `triggers`, `thresholds`(활동 감지 임계값), 연결별 `sessions`(`activity`(`mode`: `active`/`focused`/`away`/`unknown`, `since`, `last_input_at`, `input_idle_min`, `face`, `streak_min`, `away_min`, `return_blocked`), `last_user_at`, `last_miku_at`, `unanswered`, `history`, `blocked`(차단 사유: `disabled`/`busy`/`away`/`focused`/`no_user_yet`/`unanswered`/`recent_activity`/`hourly_limit`/`daily_limit`), `next_trigger`) |
+| POST | `/api/idle/activity?state=<away\|focused\|active>&minutes=<N>` | 열린 모든 WS 연결의 활동 상태를 강제로 바꿈 → `{state, minutes, sessions}`. `away`: N분(기본 30) 전부터 비운 것으로, 3초 뒤의 입력부터 복귀로 판정. `focused`: 연속 입력이 N분(기본 `focus_s`+1분) 전부터 이어진 것으로. 모르는 상태면 400. `X-Miku-Client: 1` 필요 (테스트용) |
 | POST | `/api/idle/trigger?trigger=<id>` | 시간대·빈도 제한을 무시하고 열린 모든 WS 연결에서 선제 발화를 즉시 시작 (응답 처리 중인 연결은 건너뜀) → `{trigger, fired, skipped_busy}`. 모르는 id면 404. `X-Miku-Client: 1` 필요 (테스트용) |
 
 ### WebSocket `/ws/chat`
@@ -48,9 +49,12 @@
 | `tts_error`(`message`) | TTS 실패 |
 | `pong` | `ping` 응답 |
 | `error`(`message`) | 모델 미로드·llama-server 연결 불가·잘못된 JSON·빈 메시지·파라미터 오류·생성 실패 |
-| `proactive_start`(`trigger`) / `proactive_end` | 미쿠의 선제 발화(유휴 행동 L1) 구간. 사이에 `stream_start`/`stream_chunk`/`stream_end`와 (TTS 켜짐이면) `audio_*`·`tts_error`가 기존 형식 그대로 온다. 실패해도 `proactive_end`는 항상 오고 `error`는 보내지 않는다 |
+| `activity`(`state`: `active`/`focused`/`away`/`unknown`) | 마스터 활동 상태(유휴 행동 L2)가 바뀔 때마다, 그리고 연결 직후 첫 판정 때. 프론트는 `away`면 미쿠가 졸고 나머지면 깬다. 다른 메시지 사이 어디에나 올 수 있다 |
+| `proactive_start`(`trigger`) / `proactive_end` | 미쿠의 선제 발화(유휴 행동 L1, L2의 `return`·`focus_end` 포함) 구간. 사이에 `stream_start`/`stream_chunk`/`stream_end`와 (TTS 켜짐이면) `audio_*`·`tts_error`가 기존 형식 그대로 온다. 실패해도 `proactive_end`는 항상 오고 `error`는 보내지 않는다 |
 
 선제 발화: 연결마다 60초 간격으로 시간대·침묵·빈도 제한을 판정해 미쿠가 먼저 말을 건다 (`docs/planning/10_idle_behavior.md` §7). `chat`·`tts` 처리와 선제 발화는 연결별 잠금으로 직렬화되어 메시지가 섞이지 않는다. TTS 여부는 마지막 `chat`의 `with_tts`를 따른다. env: `IDLE_ENABLED`(기본 true), `IDLE_FAKE_NOW`(테스트용 가짜 시각).
+
+활동 감지: 연결마다 2초 간격으로 OS 마지막 입력 시각(`GetLastInputInfo`)과 웹캠 얼굴 유무(비전 실행 중일 때)를 읽어 `active`/`focused`/`away`를 판정한다. `away`·`focused` 동안 L1 선제 발화는 멈추고, 10분 이상 비웠다 돌아오면 `return`, 45분 넘게 집중하다 손을 멈추면 `focus_end` 선제 발화를 한다 (`docs/planning/10_idle_behavior.md` §8). env: `IDLE_ACTIVITY`, `IDLE_AWAY_S`, `IDLE_FOCUS_S`, `IDLE_FOCUS_BREAK_S`, `IDLE_RETURN_GREET_S`, `IDLE_FOCUS_END_TALK`.
 
 재연결은 프론트엔드가 담당: 횟수 제한 없이 지수 백오프 1초 → 최대 30초 (`frontend/src/config.ts`, `useChatWebSocket.ts`).
 

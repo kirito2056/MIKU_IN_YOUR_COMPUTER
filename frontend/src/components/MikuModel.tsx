@@ -49,6 +49,15 @@ const GLANCE_GAP_MAX_SEC = 25
 const GLANCE_FRONT_Z = 0.25
 const GLANCE_SPREAD_X = 0.15
 const MAX_MOTION_LOAD_FAILURES = 3
+const DOZE_IN_SEC = 2.5
+const DOZE_OUT_SEC = 0.6
+const DOZE_LID = 0.85
+const DOZE_HEAD_PITCH = 0.2
+const DOZE_NOD_PITCH = 0.14
+const DOZE_NOD_SEC = 5
+const DOZE_NOD_DROP = 0.85
+const DOZE_NECK_PITCH = 0.12
+const DOZE_SPINE_PITCH = 0.05
 
 type MotionRequest = { index: number; group: MotionGroup }
 
@@ -86,20 +95,28 @@ function fingerEulers(wave: (period: number, phase?: number) => number) {
   return eulers
 }
 
-function idleEulers(t: number): Partial<Record<VRMHumanBoneName, BoneEuler>> {
+function dozeDroop(t: number) {
+  const p = (t % DOZE_NOD_SEC) / DOZE_NOD_SEC
+  return p < DOZE_NOD_DROP
+    ? THREE.MathUtils.smoothstep(p / DOZE_NOD_DROP, 0, 1)
+    : 1 - THREE.MathUtils.smoothstep((p - DOZE_NOD_DROP) / (1 - DOZE_NOD_DROP), 0, 1)
+}
+
+function idleEulers(t: number, doze: number): Partial<Record<VRMHumanBoneName, BoneEuler>> {
   const wave = (period: number, phase = 0) => Math.sin((2 * Math.PI * t) / period + phase)
   const breath = wave(4)
   const sway = wave(7)
   const drift = wave(11, 1.3)
   const nod = wave(9, 0.7)
+  const headDoze = doze > 0 ? doze * (DOZE_HEAD_PITCH + DOZE_NOD_PITCH * dozeDroop(t)) : 0
 
   return {
     ...fingerEulers(wave),
-    [VRMHumanBoneName.Spine]: [0.01 * breath, 0.02 * drift, 0.03 * sway],
+    [VRMHumanBoneName.Spine]: [0.01 * breath + DOZE_SPINE_PITCH * doze, 0.02 * drift, 0.03 * sway],
     [VRMHumanBoneName.Chest]: [-0.02 * breath, 0.01 * drift, 0.02 * sway],
     [VRMHumanBoneName.UpperChest]: [-0.015 * breath, 0, 0],
-    [VRMHumanBoneName.Neck]: [0.01 * nod, 0.02 * drift, -0.025 * sway],
-    [VRMHumanBoneName.Head]: [0.02 * nod, 0.03 * drift, 0.03 * wave(13, 2)],
+    [VRMHumanBoneName.Neck]: [0.01 * nod + DOZE_NECK_PITCH * doze, 0.02 * drift, -0.025 * sway],
+    [VRMHumanBoneName.Head]: [0.02 * nod + headDoze, 0.03 * drift, 0.03 * wave(13, 2)],
     [VRMHumanBoneName.LeftShoulder]: [0, 0, 0.03 * breath],
     [VRMHumanBoneName.RightShoulder]: [0, 0, -0.03 * breath],
     [VRMHumanBoneName.LeftUpperArm]: [-ARM_FORWARD_RAD + 0.05 * wave(6, 0.4), 0, -ARM_DOWN_RAD + 0.03 * breath],
@@ -111,10 +128,25 @@ function idleEulers(t: number): Partial<Record<VRMHumanBoneName, BoneEuler>> {
   }
 }
 
+function useDoze() {
+  const doze = useRef(0)
+
+  useFrame((_, delta) => {
+    const target = useAvatarStore.getState().drowsy ? 1 : 0
+    const step = delta / (target > doze.current ? DOZE_IN_SEC : DOZE_OUT_SEC)
+    doze.current = target > doze.current
+      ? Math.min(target, doze.current + step)
+      : Math.max(target, doze.current - step)
+  })
+
+  return doze
+}
+
 function useIdleBlend(
   vrm: VRM | null,
   mixerRef: React.MutableRefObject<THREE.AnimationMixer | null>,
   currentActionRef: React.MutableRefObject<THREE.AnimationAction | null>,
+  dozeRef: React.MutableRefObject<number>,
 ) {
   const time = useRef(0)
   const blend = useRef(0)
@@ -164,7 +196,7 @@ function useIdleBlend(
     const w = THREE.MathUtils.smoothstep(blend.current, 0, 1)
 
     const vrm0 = vrm.meta.metaVersion === '0'
-    const idle = idleEulers(time.current)
+    const idle = idleEulers(time.current, THREE.MathUtils.smoothstep(dozeRef.current, 0, 1))
     const { euler, idle: idleQuat, motion: motionQuat, position } = temp.current
     for (const name of VRMHumanBoneList) {
       const node = humanoid.getNormalizedBoneNode(name)
@@ -299,10 +331,16 @@ function useLookAtTarget(vrm: VRM | null, perched: boolean) {
     if (!size?.width || !size?.height) return
     clock.current += delta
     const mouse = mouseRef.current
-    const speaking = useAvatarStore.getState().isSpeaking
-    const followCursor = !speaking && mouse && performance.now() - mouse.at < CURSOR_HOLD_SEC * 1000
+    const { isSpeaking: speaking, drowsy } = useAvatarStore.getState()
+    const followCursor =
+      !speaking && !drowsy && mouse && performance.now() - mouse.at < CURSOR_HOLD_SEC * 1000
 
-    if (!perchedRef.current || speaking || followCursor) {
+    if (drowsy && !speaking) {
+      glanceUntil.current = Infinity
+    } else if (glanceUntil.current === Infinity) {
+      glanceUntil.current = 0
+      nextGlanceAt.current = clock.current + THREE.MathUtils.randFloat(GLANCE_GAP_MIN_SEC, GLANCE_GAP_MAX_SEC)
+    } else if (!perchedRef.current || speaking || followCursor) {
       glanceUntil.current = 0
       nextGlanceAt.current = clock.current + THREE.MathUtils.randFloat(GLANCE_GAP_MIN_SEC, GLANCE_GAP_MAX_SEC)
     } else if (clock.current >= nextGlanceAt.current) {
@@ -327,7 +365,7 @@ function useLookAtTarget(vrm: VRM | null, perched: boolean) {
   return targetRef.current
 }
 
-function useIdleBlink(vrm: VRM | null) {
+function useIdleBlink(vrm: VRM | null, dozeRef: React.MutableRefObject<number>) {
   const blinkAccum = useRef(0)
   const isBlinking = useRef(false)
 
@@ -335,9 +373,12 @@ function useIdleBlink(vrm: VRM | null) {
     if (!vrm?.expressionManager) return
     const em = vrm.expressionManager
     const pitch = vrm.lookAt?.pitch ?? 0
-    const lidBase =
+    const doze = dozeRef.current
+    const lidBase = Math.max(
       LID_DOWN_MAX *
-      THREE.MathUtils.clamp((pitch - LID_DOWN_START_DEG) / (LID_DOWN_FULL_DEG - LID_DOWN_START_DEG), 0, 1)
+        THREE.MathUtils.clamp((pitch - LID_DOWN_START_DEG) / (LID_DOWN_FULL_DEG - LID_DOWN_START_DEG), 0, 1),
+      DOZE_LID * THREE.MathUtils.smoothstep(doze, 0, 1),
+    )
 
     if (isBlinking.current) {
       const current = em.getValue(VRMExpressionPresetName.Blink) ?? 0
@@ -348,7 +389,7 @@ function useIdleBlink(vrm: VRM | null) {
         em.setValue(VRMExpressionPresetName.Blink, Math.min(1, current + delta * 8))
       }
     } else {
-      blinkAccum.current += delta
+      blinkAccum.current = doze > 0.5 ? 0 : blinkAccum.current + delta
       if (blinkAccum.current > 2.5 + Math.random() * 2) {
         isBlinking.current = true
       } else {
@@ -402,9 +443,10 @@ export function MikuModel({
   }
 
   const vrm = gltf.userData?.vrm
+  const dozeRef = useDoze()
   const lookAtTarget = useLookAtTarget(vrm ?? null, perched)
   useEyeSaccade(vrm ?? null)
-  const blendTarget = useIdleBlend(vrm ?? null, mixerRef, currentActionRef)
+  const blendTarget = useIdleBlend(vrm ?? null, mixerRef, currentActionRef, dozeRef)
 
   const clearRestTimer = () => {
     if (restTimer.current) clearTimeout(restTimer.current)
@@ -414,6 +456,15 @@ export function MikuModel({
   const requestMotion = (group: MotionGroup) => {
     clearRestTimer()
     setRequest((prev) => ({ index: pickMotion(group, perchedRef.current, prev.index), group }))
+  }
+
+  const scheduleRest = () => {
+    clearRestTimer()
+    const restSec = REST_MIN_SEC + Math.random() * (REST_MAX_SEC - REST_MIN_SEC)
+    restTimer.current = setTimeout(() => {
+      if (useAvatarStore.getState().drowsy) scheduleRest()
+      else requestMotion('idle')
+    }, restSec * 1000)
   }
 
   const retireAction = (mixer: THREE.AnimationMixer, action: THREE.AnimationAction) => {
@@ -514,9 +565,7 @@ export function MikuModel({
               return
             }
             blendTarget.current = 0
-            clearRestTimer()
-            const restSec = REST_MIN_SEC + Math.random() * (REST_MAX_SEC - REST_MIN_SEC)
-            restTimer.current = setTimeout(() => requestMotion('idle'), restSec * 1000)
+            scheduleRest()
           }
           onFinished = handleFinished
           activeMixer.addEventListener('finished', handleFinished)
@@ -556,7 +605,7 @@ export function MikuModel({
     }
   }, [])
 
-  useIdleBlink(vrm ?? null)
+  useIdleBlink(vrm ?? null, dozeRef)
   useApplyLipSync(vrm ?? null)
 
   useFrame((_, delta) => {

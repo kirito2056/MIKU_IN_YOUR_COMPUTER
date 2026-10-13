@@ -29,6 +29,7 @@ type ServerMessage =
   | { type: 'expression'; motion: string | null; emotion: string }
   | { type: 'proactive_start'; trigger: string }
   | { type: 'proactive_end' }
+  | { type: 'activity'; state: 'active' | 'focused' | 'away' | 'unknown' }
 
 type ChatWebSocketOptions = {
   onProactiveMessage?: (message: string, trigger: string) => void
@@ -156,6 +157,10 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
       }
 
       if (data.type === 'pong') return
+      if (data.type === 'activity') {
+        useAvatarStore.getState().setDrowsy(data.state === 'away')
+        return
+      }
 
       const abandoned = abandonedTurn.current
       if (abandoned) {
@@ -264,6 +269,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
       }
       endTurn(new Error(lastServerError.current ?? '연결이 끊어졌습니다.'))
       stopAudio()
+      useAvatarStore.getState().setDrowsy(false)
 
       const delay = Math.min(
         WS_RECONNECT_BASE_MS * 2 ** reconnectAttempts.current,

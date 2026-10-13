@@ -1,10 +1,12 @@
+import os
 import unittest
+from unittest import mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routers import chat, idle
-from services.idle_service import PROACTIVE_HEADER
+from services.idle_service import PROACTIVE_HEADER, ActivitySample, IdlePolicy
 
 ORIGIN = "http://localhost:5173"
 
@@ -47,6 +49,11 @@ def receive_until(ws, last_type):
 
 
 class IdleWebSocketTest(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"IDLE_ACTIVITY": "false"})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_trigger_requires_client_header(self):
         with make_client(FakeLlm()) as client:
             self.assertEqual(client.post("/api/idle/trigger", params={"trigger": "lunch"}).status_code, 403)
@@ -98,6 +105,54 @@ class IdleWebSocketTest(unittest.TestCase):
                 self.assertEqual(state["unanswered"], 0)
 
             self.assertEqual(client.get("/api/idle/state").json()["sessions"], [])
+
+
+class ActivityWebSocketTest(unittest.TestCase):
+    def setUp(self):
+        self.input_idle = 1000.0
+        policy = IdlePolicy(activity_tick_s=0.02)
+        patches = [
+            mock.patch.object(chat, "load_policy", lambda: policy),
+            mock.patch.object(chat, "_memory_service_for", mock.AsyncMock(return_value=None)),
+            mock.patch.object(
+                chat, "_activity_sample", lambda now: ActivitySample(now, self.input_idle, None)
+            ),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_away_then_return_greeting(self):
+        llm = FakeLlm()
+        with make_client(llm) as client:
+            with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
+                self.assertEqual(ws.receive_json(), {"type": "activity", "state": "away"})
+                state = client.get("/api/idle/state").json()["sessions"][0]
+                self.assertEqual(state["activity"]["mode"], "away")
+                self.assertEqual(state["blocked"], "away")
+
+                self.input_idle = 0.0
+                self.assertEqual(ws.receive_json(), {"type": "activity", "state": "active"})
+                received = receive_until(ws, "proactive_end")
+                self.assertEqual(received[0], {"type": "proactive_start", "trigger": "return"})
+                self.assertIn("16분 동안 자리를 비웠다가", llm.calls[-1][-1]["content"])
+
+                state = client.get("/api/idle/state").json()["sessions"][0]
+                self.assertEqual(state["history"][0]["trigger"], "return")
+                self.assertEqual(state["activity"]["return_blocked"], "return_gap")
+
+    def test_force_activity_endpoint(self):
+        self.input_idle = 0.0
+        with make_client(FakeLlm()) as client:
+            self.assertEqual(client.post("/api/idle/activity", params={"state": "away"}).status_code, 403)
+            headers = {"X-Miku-Client": "1"}
+            res = client.post("/api/idle/activity", params={"state": "nap"}, headers=headers)
+            self.assertEqual(res.status_code, 400)
+            with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
+                self.assertEqual(ws.receive_json(), {"type": "activity", "state": "active"})
+                res = client.post("/api/idle/activity", params={"state": "away"}, headers=headers)
+                self.assertEqual(res.json(), {"state": "away", "minutes": 30.0, "sessions": 1})
+                self.assertEqual(ws.receive_json(), {"type": "activity", "state": "away"})
 
 
 if __name__ == "__main__":
