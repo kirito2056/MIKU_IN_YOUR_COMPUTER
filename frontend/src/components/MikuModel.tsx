@@ -28,6 +28,8 @@ const BLEND_SEC = 0.8
 const REST_MIN_SEC = 8
 const REST_MAX_SEC = 20
 const TALK_SWAY_RATE = 3
+const GREETING_ACTION = '손흔들기'
+const GREETING_EMOTION = '기쁨'
 const LOOK_AT_PROXY_NAME = 'lookAtQuaternionProxy'
 const LOOK_PLANE_Z = 0.6
 const CURSOR_HOLD_SEC = 2
@@ -164,10 +166,10 @@ function useIdleBlend(
   const hipsRest = useRef<THREE.Vector3 | null>(null)
   const headYaw = useRef(0)
   const headPitch = useRef(0)
+  const talk = useRef(0)
   const temp = useRef({
     euler: new THREE.Euler(),
     follow: new THREE.Quaternion(),
-  const talk = useRef(0)
     idle: new THREE.Quaternion(),
     motion: new THREE.Quaternion(),
     position: new THREE.Vector3(),
@@ -452,10 +454,7 @@ export function MikuModel({
   const motionLoadFailures = useRef(0)
   const perchedRef = useRef(perched)
   perchedRef.current = perched
-  const [request, setRequest] = useState<MotionRequest>(() => ({
-    index: pickMotion('idle', perched, null),
-    group: 'idle',
-  }))
+  const [request, setRequest] = useState<MotionRequest | null>(null)
   const motionBoost = useAvatarStore((s) => s.motionBoost)
   const prevMotionBoost = useRef(motionBoost)
   const gltf = useLoader(VRMGLTFLoader, VRM_PATH) as {
@@ -510,6 +509,12 @@ export function MikuModel({
   }
 
   useEffect(() => {
+    if (!vrm?.humanoid) return
+    useAvatarStore.getState().react(GREETING_ACTION, GREETING_EMOTION)
+    scheduleRest()
+  }, [vrm])
+
+  useEffect(() => {
     vrmRef.current = vrm ?? null
     if (!vrm?.lookAt) return
     vrm.lookAt.target = lookAtTarget
@@ -525,14 +530,14 @@ export function MikuModel({
     if (motionBoost === prevMotionBoost.current) return
     prevMotionBoost.current = motionBoost
     const { speakingMotion } = useAvatarStore.getState()
-    clearRestTimer()
-    setRequest({ index, group: 'talk' })
-  }, [motionBoost])
     const index = MOTIONS.findIndex((motion) => motion.name === speakingMotion)
     if (index < 0 || (perchedRef.current && !MOTIONS[index].inPlace)) {
       settle()
       return
     }
+    clearRestTimer()
+    setRequest({ index, group: 'talk' })
+  }, [motionBoost])
 
   useEffect(() => {
     if (request && perched && currentActionRef.current && !MOTIONS[request.index].inPlace) {
@@ -542,19 +547,20 @@ export function MikuModel({
   }, [perched, request])
 
   useEffect(() => {
-    if (!VRMA_ENABLED || !vrm?.humanoid) return
+    if (!VRMA_ENABLED || !vrm?.humanoid || !request) return
+    const { index, group } = request
 
     let cancelled = false
     let mixer: THREE.AnimationMixer | null = null
     let onFinished: ((e: { action?: THREE.AnimationAction }) => void) | null = null
 
-    const motion = MOTIONS[request.index]
+    const motion = MOTIONS[index]
     onMotionSelect?.(motion.name)
 
     const handleMotionFailure = () => {
       motionLoadFailures.current += 1
       if (motionLoadFailures.current >= MAX_MOTION_LOAD_FAILURES) return
-      requestMotion(request.group)
+      requestMotion(group)
     }
 
     const motionPath = `${ASSET_BASE}motions/${motion.file}`
