@@ -31,6 +31,7 @@ class TaggerConfig:
     cache_type: str
     timeout_s: float
     autostart: bool
+    lora_scale: Optional[float] = None
 
 
 def load_tagger_config(env: Dict[str, str]) -> TaggerConfig:
@@ -43,11 +44,14 @@ def load_tagger_config(env: Dict[str, str]) -> TaggerConfig:
         cache_type=env.get("TAGGER_CACHE_TYPE", "").strip(),
         timeout_s=float(env.get("TAGGER_TIMEOUT_S", "4") or 4),
         autostart=env.get("TAGGER_AUTOSTART", "true").strip().lower() == "true",
+        lora_scale=float(env["TAGGER_LORA_SCALE"]) if env.get("TAGGER_LORA_SCALE", "").strip() else None,
     )
 
 
-def tag_payload(user_message: str, reply: str, situation: str = "") -> Dict:
-    return {
+def tag_payload(
+    user_message: str, reply: str, situation: str = "", lora_scale: Optional[float] = None
+) -> Dict:
+    payload = {
         "messages": tag_messages(user_message, reply, situation)
         + [{"role": "assistant", "content": TAG_PREFIX}],
         "max_tokens": TAG_MAX_TOKENS,
@@ -55,6 +59,9 @@ def tag_payload(user_message: str, reply: str, situation: str = "") -> Dict:
         "grammar": TAG_GRAMMAR,
         "chat_template_kwargs": {"enable_thinking": False},
     }
+    if lora_scale is not None:
+        payload["lora"] = [{"id": 0, "scale": lora_scale}]
+    return payload
 
 
 def server_command(exe: Path, gguf: Path, config: TaggerConfig) -> List[str]:
@@ -115,7 +122,7 @@ class TaggerService:
         try:
             r = requests.post(
                 f"{self.server_url}/v1/chat/completions",
-                json=tag_payload(user_message, reply, situation),
+                json=tag_payload(user_message, reply, situation, self.config.lora_scale),
                 timeout=timeout or self.config.timeout_s,
             )
             r.raise_for_status()

@@ -89,6 +89,10 @@ class TagMessagesTest(unittest.TestCase):
         self.assertEqual(payload["grammar"], TAG_GRAMMAR)
         self.assertEqual(payload["messages"][-1], {"role": "assistant", "content": TAG_PREFIX})
         self.assertEqual(payload["messages"][1]["content"], "마스터: 안녕\n미쿠: 안녕!")
+        self.assertNotIn("lora", payload)
+
+    def test_payload_lora_scale(self):
+        self.assertEqual(tag_payload("안녕", "안녕!", lora_scale=0.0)["lora"], [{"id": 0, "scale": 0.0}])
 
 
 class VoiceMappingTest(unittest.TestCase):
@@ -219,6 +223,8 @@ class TaggerConfigTest(unittest.TestCase):
         self.assertEqual(config.n_gpu_layers, 0)
         self.assertEqual(config.timeout_s, 4)
         self.assertEqual(config.cache_type, "")
+        self.assertIsNone(config.lora_scale)
+        self.assertEqual(load_tagger_config({"TAGGER_LORA_SCALE": "0"}).lora_scale, 0.0)
         self.assertIn("--device", server_command(Path("llama-server"), Path("m.gguf"), config))
 
     def test_switch_and_command(self):

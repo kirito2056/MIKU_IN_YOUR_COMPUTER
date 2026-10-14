@@ -15,6 +15,7 @@ DEFAULT_GGUF_PATH = "models/miku_gemma4_v6_Q4_K_M.gguf"
 PARSE_FAILURE_MARKER = "does not match the expected"
 PARSE_FAILURE_RETRIES = 2
 NO_THINKING = {"enable_thinking": False}
+FULL_LORA = [{"id": 0, "scale": 1.0}]
 
 
 class LlamaCppServiceError(Exception):
@@ -26,6 +27,7 @@ class LlamaCppService:
         self,
         server_url: str = DEFAULT_SERVER_URL,
         gguf_path: str = DEFAULT_GGUF_PATH,
+        lora_path: Optional[str] = None,
         server_exe: Optional[str] = None,
         ctx_size: int = 4096,
         n_parallel: int = 2,
@@ -35,6 +37,7 @@ class LlamaCppService:
     ):
         self.server_url = server_url.rstrip("/")
         self.gguf_path = self._resolve_path(gguf_path)
+        self.lora_path = self._resolve_path(lora_path) if lora_path else None
         self.server_exe = Path(server_exe) if server_exe else find_server_exe()
         self.ctx_size = ctx_size
         self.n_parallel = max(1, n_parallel)
@@ -69,6 +72,8 @@ class LlamaCppService:
             )
         if not self.gguf_path.exists():
             raise LlamaCppServiceError(f"GGUF 모델이 없습니다: {self.gguf_path}")
+        if self.lora_path is not None and not self.lora_path.exists():
+            raise LlamaCppServiceError(f"LoRA GGUF가 없습니다: {self.lora_path}")
 
         port = port_of(self.server_url)
         cmd = [
@@ -81,7 +86,10 @@ class LlamaCppService:
             "--parallel", str(self.n_parallel),
             "--no-webui",
         ]
-        print(f"🚀 llama-server 기동 중: {self.gguf_path.name} (port {port})")
+        if self.lora_path is not None:
+            cmd += ["--lora", str(self.lora_path)]
+        lora_note = f" + LoRA {self.lora_path.name}" if self.lora_path is not None else ""
+        print(f"🚀 llama-server 기동 중: {self.gguf_path.name}{lora_note} (port {port})")
         log_path = BACKEND_DIR / "llama_server.log"
         self._server.start(
             cmd,
@@ -125,6 +133,8 @@ class LlamaCppService:
             payload["response_format"] = response_format
         if grammar is not None:
             payload["grammar"] = grammar
+        if self.lora_path is not None:
+            payload["lora"] = FULL_LORA
         payload["chat_template_kwargs"] = (
             NO_THINKING if chat_template_kwargs is None else chat_template_kwargs
         )
@@ -180,6 +190,8 @@ class LlamaCppService:
                 NO_THINKING if chat_template_kwargs is None else chat_template_kwargs
             ),
         }
+        if self.lora_path is not None:
+            payload["lora"] = FULL_LORA
         for attempt in range(PARSE_FAILURE_RETRIES + 1):
             yielded = False
             error = None
@@ -251,6 +263,7 @@ def get_llamacpp_service(**kwargs) -> LlamaCppService:
         _llamacpp_service = LlamaCppService(
             server_url=os.getenv("LLAMA_SERVER_URL", DEFAULT_SERVER_URL),
             gguf_path=os.getenv("LLAMA_GGUF_PATH", DEFAULT_GGUF_PATH),
+            lora_path=os.getenv("LLAMA_LORA_PATH", "").strip() or None,
             server_exe=os.getenv("LLAMA_SERVER_EXE") or None,
             ctx_size=int(os.getenv("LLAMA_CTX_SIZE", "4096")),
             n_parallel=int(os.getenv("LLAMA_PARALLEL", "2")),
