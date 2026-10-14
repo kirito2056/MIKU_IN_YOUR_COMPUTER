@@ -45,7 +45,7 @@ router = APIRouter(tags=["chat"])
 logger = logging.getLogger(__name__)
 
 TTS_WS_CHUNK_BYTES = 48 * 1024
-STAGE_DIRECTION_RE = re.compile(r"\([^()]{1,40}\)")
+STAGE_DIRECTION_RE = re.compile(r"\([^()]{1,120}\)")
 
 
 def _with_vision_context(user_message: str) -> str:

@@ -201,6 +201,17 @@ class ReactionServiceTest(unittest.TestCase):
         self.assertEqual(reaction.source, "tagger")
         self.assertEqual(svc.ref_for(reaction).wav_path, "excited.wav")
 
+    def test_tagger_sees_stage_directions(self):
+        tagger = FakeTagger(ReplyTag("팔벌리기", "다정"))
+        svc = service(tagger, FakeExpression(None))
+        svc.react("안아줘", "이리 와.", "", "(팔을 벌린다) 이리 와.")
+        self.assertEqual(tagger.calls, [("안아줘", "(팔을 벌린다) 이리 와.", "")])
+
+    def test_long_stage_direction_is_not_spoken(self):
+        long_only = "(조용히 팔을 벌려 마스터를 안아준다. 아무 말도 하지 않고, 그냥 안아줄 뿐이다.)"
+        self.assertEqual(chat._spoken_text(long_only), "")
+        self.assertEqual(chat._spoken_text("(꽉 안아준다) …두 번도 세 번도."), "…두 번도 세 번도.")
+
     def test_tagger_failure_falls_back(self):
         svc = service(FakeTagger(error=TaggerServiceError("timeout")), FakeExpression(expression(None, "sad")))
         reaction = svc.react("", "흥", "(상황)")
