@@ -136,8 +136,10 @@ class ReactionService:
             return None
         return self.expression.try_pick(text, log=False)
 
-    def react(self, user_message: str, text: str, situation: str = "") -> Optional[Reaction]:
-        tag, note = self._tag(user_message, text, situation)
+    def react(
+        self, user_message: str, text: str, situation: str = "", tag_text: str = ""
+    ) -> Optional[Reaction]:
+        tag, note = self._tag(user_message, tag_text or text, situation)
         reaction = choose_reaction(
             tag, lambda: self._embed(text), self.tag_voices, self.action_motions, self.talk_motions
         )

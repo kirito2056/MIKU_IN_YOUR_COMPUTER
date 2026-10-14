@@ -26,7 +26,7 @@ type ServerMessage =
   | { type: 'audio_chunk'; data: string }
   | { type: 'audio_end' }
   | { type: 'tts_error'; message: string }
-  | { type: 'expression'; motion: string | null; action?: string; emotion: string }
+  | { type: 'expression'; motion: string | null; action?: string; emotion: string; audio?: boolean }
   | { type: 'proactive_start'; trigger: string }
   | { type: 'proactive_end' }
   | { type: 'activity'; state: 'active' | 'focused' | 'away' | 'unknown' }
@@ -220,6 +220,12 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
           if (!turn.withTts) endTurn()
           return
         case 'expression':
+          if (data.audio === false) {
+            const avatar = useAvatarStore.getState()
+            avatar.triggerSpeakingMotion(data.motion)
+            avatar.react(data.action ?? '없음', data.emotion)
+            return
+          }
           pendingMotion.current = data.motion
           pendingReaction.current = { action: data.action ?? '없음', emotion: data.emotion }
           return

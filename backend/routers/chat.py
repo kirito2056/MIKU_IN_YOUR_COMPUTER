@@ -112,10 +112,31 @@ def _spoken_text(text: str) -> str:
     return " ".join(STAGE_DIRECTION_RE.sub(" ", text).split())
 
 
-async def _stream_tts_over_ws(
+async def _send_reaction(
+    websocket: WebSocket, raw: str, user_message: str, situation: str, audio: bool
+):
+    reaction_service = getattr(websocket.app.state, "reaction_service", None)
+    if reaction_service is None:
+        return None
+    reaction = await asyncio.to_thread(
+        reaction_service.react, user_message, _spoken_text(raw), situation, raw
+    )
+    if reaction is not None:
+        await websocket.send_json({**reaction.message(), "audio": audio})
+    return reaction
+
+
+async def _react_without_tts(
     websocket: WebSocket, text: str, user_message: str = "", situation: str = ""
 ) -> None:
-    text = _spoken_text(text)
+    if _spoken_text(text):
+        await _send_reaction(websocket, text, user_message, situation, audio=False)
+
+
+async def _stream_tts_over_ws(
+    websocket: WebSocket, raw: str, user_message: str = "", situation: str = ""
+) -> None:
+    text = _spoken_text(raw)
     if not text:
         await websocket.send_json({"type": "audio_end"})
         return
@@ -128,13 +149,7 @@ async def _stream_tts_over_ws(
         return
 
     reaction_service = getattr(websocket.app.state, "reaction_service", None)
-    reaction = (
-        await asyncio.to_thread(reaction_service.react, user_message, text, situation)
-        if reaction_service is not None
-        else None
-    )
-    if reaction is not None:
-        await websocket.send_json(reaction.message())
+    reaction = await _send_reaction(websocket, raw, user_message, situation, audio=True)
 
     try:
         audio = await asyncio.to_thread(
@@ -311,6 +326,8 @@ async def speak_proactively(
                     memory.after_proactive(text, trigger.id, llm_service)
                 if session.with_tts:
                     await _stream_tts_over_ws(websocket, text, situation=messages[-1]["content"])
+                else:
+                    await _react_without_tts(websocket, text, situation=messages[-1]["content"])
             session.idle.on_miku(clock.now())
         finally:
             await websocket.send_json({"type": "proactive_end"})
@@ -468,6 +485,8 @@ async def _handle_chat(session: WsSession, data: dict) -> None:
 
         if data.get("with_tts"):
             await _stream_tts_over_ws(websocket, response, user_message=raw_message)
+        else:
+            await _react_without_tts(websocket, response, user_message=raw_message)
 
         session.idle.on_miku(get_idle_clock().now())
 

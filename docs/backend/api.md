@@ -45,7 +45,7 @@
 |---|---|
 | `stream_start` / `stream_chunk`(`text`) / `stream_end`(`message`) | 스트리밍 응답 |
 | `response`(`message`) | `stream: false`일 때 전체 응답 |
-| `expression`(`motion`, `action`, `emotion`) | TTS 합성 직전, `audio_start`보다 먼저. `motion`은 재생할 VRMA 이름(없으면 `null` → talk 무작위), `action`은 몸동작(`없음`·`끄덕`·`갸웃`·`시선피하기`·`고개숙임`·`손흔들기`·`박수`·`주먹`·`윙크`·`빙글`·`팔벌리기`·`구석으로`), `emotion`은 감정(`평소`·`기쁨`·`다정`·`시무룩`·`화남`·`놀람`·`수줍음`). 태거·임베딩 둘 다 안 되면 보내지 않는다 (`docs/ai/voice.md` §4.4) |
+| `expression`(`motion`, `action`, `emotion`, `audio`) | TTS 합성 직전, `audio_start`보다 먼저. `with_tts`가 꺼져 있으면 `stream_end`/`response` 뒤에 `audio: false`로 보내고 프론트는 바로 적용한다. `motion`은 재생할 VRMA 이름(없으면 `null` → VRMA 없이 쉬는 자세), `action`은 몸동작(`없음`·`끄덕`·`갸웃`·`시선피하기`·`고개숙임`·`손흔들기`·`박수`·`주먹`·`윙크`·`빙글`·`팔벌리기`·`구석으로`), `emotion`은 감정(`평소`·`기쁨`·`다정`·`시무룩`·`화남`·`놀람`·`수줍음`). 태거·임베딩 둘 다 안 되면 보내지 않는다 (`docs/ai/voice.md` §4.4) |
 | `audio_start`(`format: ogg`) / `audio_chunk` / `audio_end` | TTS 오디오 base64 청크 |
 | `tts_error`(`message`) | TTS 실패 |
 | `pong` | `ping` 응답 |

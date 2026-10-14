@@ -340,9 +340,32 @@ class ExpressionWebSocketTest(unittest.TestCase):
         types = [m["type"] for m in received]
         self.assertLess(types.index("expression"), types.index("audio_start"))
         message = received[types.index("expression")]
-        self.assertEqual(message, {"type": "expression", "motion": None, "action": "박수", "emotion": "기쁨"})
-        self.assertEqual(tagger.calls, [("나 합격했어", "짝짝! 대박!", "")])
+        self.assertEqual(
+            message, {"type": "expression", "motion": None, "action": "박수", "emotion": "기쁨", "audio": True}
+        )
+        self.assertEqual(tagger.calls, [("나 합격했어", "짝짝! (박수) 대박!", "")])
+        self.assertEqual(tts.calls[0][0], "짝짝! 대박!")
         self.assertEqual(tts.calls[0][1].wav_path, "excited.wav")
+
+    def test_expression_without_tts(self):
+        tagger = FakeTagger(ReplyTag("박수", "기쁨"))
+        tts = FakeTts()
+        app = FastAPI()
+        app.state.llm_service = FakeLlm()
+        app.state.tts_service = tts
+        app.state.reaction_service = service(tagger, None)
+        app.state.allowed_origins = [ORIGIN]
+        app.include_router(chat.router)
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
+                ws.send_json({"type": "chat", "message": "나 합격했어", "with_tts": False, "use_vision": False})
+                received = []
+                while not received or received[-1]["type"] != "expression":
+                    received.append(ws.receive_json())
+        self.assertEqual(received[-1]["action"], "박수")
+        self.assertFalse(received[-1]["audio"])
+        self.assertNotIn("audio_start", [m["type"] for m in received])
+        self.assertEqual(tts.calls, [])
 
 
 if __name__ == "__main__":
