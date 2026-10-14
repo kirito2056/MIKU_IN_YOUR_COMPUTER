@@ -131,7 +131,7 @@ class ExpressionService:
 
         if log:
             print(
-                f"🎭 표현: 모션={motion or '무작위 talk'} (1위 {top_motion} {motion_score:+.3f}/{MOTION_MARGIN})"
+                f"🎭 표현: 모션={motion or '쉬는 자세'} (1위 {top_motion} {motion_score:+.3f}/{MOTION_MARGIN})"
                 f" · 감정={emotion} (1위 {top_emotion} {emotion_score:+.3f}/{EMOTION_MARGIN})"
                 f" · {text[:40]!r}",
                 flush=True,

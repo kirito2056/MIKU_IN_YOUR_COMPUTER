@@ -164,6 +164,16 @@ function actionFrame(action: string, t: number, sign: number): Frame {
   }
 }
 
+const LEG_BONES = [
+  VRMHumanBoneName.Hips,
+  VRMHumanBoneName.LeftUpperLeg,
+  VRMHumanBoneName.LeftLowerLeg,
+  VRMHumanBoneName.LeftFoot,
+  VRMHumanBoneName.RightUpperLeg,
+  VRMHumanBoneName.RightLowerLeg,
+  VRMHumanBoneName.RightFoot,
+]
+
 const REST_DIR: Record<Side, THREE.Vector3> = {
   left: new THREE.Vector3(1, 0, 0),
   right: new THREE.Vector3(-1, 0, 0),
@@ -258,6 +268,10 @@ export function useReaction(vrm: VRM | null, gaze: MutableRefObject<GazeAvert>) 
     if (!humanoid || !running) return
     const vrm0 = vrm.meta.metaVersion === '0'
     const { euler, delta: deltaQuat, target, upper, lower, twist, dir } = temp.current
+
+    if (frame.arms) {
+      for (const name of LEG_BONES) humanoid.getNormalizedBoneNode(name)?.quaternion.slerp(deltaQuat.identity(), w)
+    }
 
     for (const [name, e] of Object.entries(frame.head ?? {}) as [VRMHumanBoneName, BoneEuler][]) {
       const node = humanoid.getNormalizedBoneNode(name)

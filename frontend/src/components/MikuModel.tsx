@@ -17,7 +17,7 @@ import {
 import type { VRM } from '@pixiv/three-vrm'
 import * as THREE from 'three'
 import { useAvatarStore } from '../stores/avatarStore'
-import { MOTIONS, pickMotion, pickTalkMotion, type MotionGroup } from '../motions'
+import { MOTIONS, pickMotion, type MotionGroup } from '../motions'
 import { useReaction, type GazeAvert } from './reactionLayer'
 
 const ASSET_BASE = import.meta.env.BASE_URL
@@ -27,6 +27,7 @@ const CROSSFADE_SEC = 0.5
 const BLEND_SEC = 0.8
 const REST_MIN_SEC = 8
 const REST_MAX_SEC = 20
+const TALK_SWAY_RATE = 3
 const LOOK_AT_PROXY_NAME = 'lookAtQuaternionProxy'
 const LOOK_PLANE_Z = 0.6
 const CURSOR_HOLD_SEC = 2
@@ -103,7 +104,7 @@ function dozeDroop(t: number) {
     : 1 - THREE.MathUtils.smoothstep((p - DOZE_NOD_DROP) / (1 - DOZE_NOD_DROP), 0, 1)
 }
 
-function idleEulers(t: number, doze: number): Partial<Record<VRMHumanBoneName, BoneEuler>> {
+function idleEulers(t: number, doze: number, talk: number): Partial<Record<VRMHumanBoneName, BoneEuler>> {
   const wave = (period: number, phase = 0) => Math.sin((2 * Math.PI * t) / period + phase)
   const breath = wave(4)
   const sway = wave(7)
@@ -113,11 +114,19 @@ function idleEulers(t: number, doze: number): Partial<Record<VRMHumanBoneName, B
 
   return {
     ...fingerEulers(wave),
-    [VRMHumanBoneName.Spine]: [0.01 * breath + DOZE_SPINE_PITCH * doze, 0.02 * drift, 0.03 * sway],
+    [VRMHumanBoneName.Spine]: [
+      0.01 * breath + DOZE_SPINE_PITCH * doze,
+      0.02 * drift + 0.02 * talk * wave(3.1, 0.5),
+      0.03 * sway + 0.025 * talk * wave(2.6),
+    ],
     [VRMHumanBoneName.Chest]: [-0.02 * breath, 0.01 * drift, 0.02 * sway],
     [VRMHumanBoneName.UpperChest]: [-0.015 * breath, 0, 0],
     [VRMHumanBoneName.Neck]: [0.01 * nod + DOZE_NECK_PITCH * doze, 0.02 * drift, -0.025 * sway],
-    [VRMHumanBoneName.Head]: [0.02 * nod + headDoze, 0.03 * drift, 0.03 * wave(13, 2)],
+    [VRMHumanBoneName.Head]: [
+      0.02 * nod + headDoze + 0.03 * talk * wave(1.7),
+      0.03 * drift,
+      0.03 * wave(13, 2) + 0.02 * talk * wave(2.3, 1.1),
+    ],
     [VRMHumanBoneName.LeftShoulder]: [0, 0, 0.03 * breath],
     [VRMHumanBoneName.RightShoulder]: [0, 0, -0.03 * breath],
     [VRMHumanBoneName.LeftUpperArm]: [-ARM_FORWARD_RAD + 0.05 * wave(6, 0.4), 0, -ARM_DOWN_RAD + 0.03 * breath],
@@ -158,6 +167,7 @@ function useIdleBlend(
   const temp = useRef({
     euler: new THREE.Euler(),
     follow: new THREE.Quaternion(),
+  const talk = useRef(0)
     idle: new THREE.Quaternion(),
     motion: new THREE.Quaternion(),
     position: new THREE.Vector3(),
@@ -197,7 +207,9 @@ function useIdleBlend(
     const w = THREE.MathUtils.smoothstep(blend.current, 0, 1)
 
     const vrm0 = vrm.meta.metaVersion === '0'
-    const idle = idleEulers(time.current, THREE.MathUtils.smoothstep(dozeRef.current, 0, 1))
+    const speaking = useAvatarStore.getState().isSpeaking ? 1 : 0
+    talk.current += (speaking - talk.current) * (1 - Math.exp(-delta * TALK_SWAY_RATE))
+    const idle = idleEulers(time.current, THREE.MathUtils.smoothstep(dozeRef.current, 0, 1), talk.current)
     const { euler, idle: idleQuat, motion: motionQuat, position } = temp.current
     for (const name of VRMHumanBoneList) {
       const node = humanoid.getNormalizedBoneNode(name)
@@ -466,16 +478,23 @@ export function MikuModel({
 
   const requestMotion = (group: MotionGroup) => {
     clearRestTimer()
-    setRequest((prev) => ({ index: pickMotion(group, perchedRef.current, prev.index), group }))
+    setRequest((prev) => ({ index: pickMotion(group, perchedRef.current, prev?.index ?? null), group }))
   }
 
   const scheduleRest = () => {
     clearRestTimer()
     const restSec = REST_MIN_SEC + Math.random() * (REST_MAX_SEC - REST_MIN_SEC)
     restTimer.current = setTimeout(() => {
-      if (useAvatarStore.getState().drowsy) scheduleRest()
+      const { drowsy, isSpeaking } = useAvatarStore.getState()
+      if (drowsy || isSpeaking) scheduleRest()
       else requestMotion('idle')
     }, restSec * 1000)
+  }
+
+  const settle = () => {
+    onMotionSelect?.('rest')
+    blendTarget.current = 0
+    scheduleRest()
   }
 
   const retireAction = (mixer: THREE.AnimationMixer, action: THREE.AnimationAction) => {
@@ -507,15 +526,18 @@ export function MikuModel({
     prevMotionBoost.current = motionBoost
     const { speakingMotion } = useAvatarStore.getState()
     clearRestTimer()
-    setRequest((prev) => ({
-      index: pickTalkMotion(speakingMotion, perchedRef.current, prev.index),
-      group: 'talk',
-    }))
+    setRequest({ index, group: 'talk' })
   }, [motionBoost])
+    const index = MOTIONS.findIndex((motion) => motion.name === speakingMotion)
+    if (index < 0 || (perchedRef.current && !MOTIONS[index].inPlace)) {
+      settle()
+      return
+    }
 
   useEffect(() => {
-    if (perched && currentActionRef.current && !MOTIONS[request.index].inPlace) {
-      requestMotion(request.group)
+    if (request && perched && currentActionRef.current && !MOTIONS[request.index].inPlace) {
+      if (request.group === 'talk') settle()
+      else requestMotion(request.group)
     }
   }, [perched, request])
 
@@ -571,12 +593,7 @@ export function MikuModel({
           const handleFinished = (e: { action?: THREE.AnimationAction }) => {
             if (e.action !== newAction) return
             activeMixer.removeEventListener('finished', handleFinished)
-            if (useAvatarStore.getState().isSpeaking) {
-              requestMotion('talk')
-              return
-            }
-            blendTarget.current = 0
-            scheduleRest()
+            settle()
           }
           onFinished = handleFinished
           activeMixer.addEventListener('finished', handleFinished)
