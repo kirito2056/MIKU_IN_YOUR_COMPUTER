@@ -51,12 +51,12 @@ const THUMB_CURL = 0.7
 
 const SURPRISED_EXPRESSION = 'Surprised'
 const FACES: Record<string, { name: string; weight: number }> = {
-  기쁨: { name: VRMExpressionPresetName.Happy, weight: 0.55 },
+  기쁨: { name: VRMExpressionPresetName.Relaxed, weight: 0.8 },
   화남: { name: VRMExpressionPresetName.Angry, weight: 0.5 },
   시무룩: { name: VRMExpressionPresetName.Sad, weight: 0.5 },
   놀람: { name: SURPRISED_EXPRESSION, weight: 0.45 },
-  수줍음: { name: VRMExpressionPresetName.Happy, weight: 0.25 },
-  다정: { name: VRMExpressionPresetName.Happy, weight: 0.25 },
+  수줍음: { name: VRMExpressionPresetName.Relaxed, weight: 0.4 },
+  다정: { name: VRMExpressionPresetName.Relaxed, weight: 0.4 },
 }
 const FACE_IN_SEC = 0.3
 const FACE_OUT_SEC = 0.8
