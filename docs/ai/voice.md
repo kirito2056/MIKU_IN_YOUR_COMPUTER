@@ -28,6 +28,7 @@
 
 **1. API 서버 실행**
 ```powershell
+$env:PYTHONIOENCODING="utf-8"   # 없으면 합성 중 중국어 로그 출력에서 cp949 오류로 500
 backend\models\GPT-SoVITS-v3\venv\Scripts\python.exe backend\scripts\sovits_v3_api.py
 # 옵션: -s <SoVITS 가중치> -g <GPT 가중치> -p 9880 --sample-steps 32
 ```
