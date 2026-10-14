@@ -50,10 +50,9 @@
   },
   {
     "file": "VRMA_07.vrma",
-    "name": "arms_wide",
-    "action": "팔벌리기",
-    "description": "무릎을 굽히며 양팔을 크게 벌린다",
-    "cue": "반갑게 환영하거나 크게 기뻐하며 두 팔 벌려 안아 주는 말",
+    "name": "stretch",
+    "description": "두 팔을 흔들며 기지개 켜듯 스트레칭한다",
+    "cue": "오래 앉아 있었으니 기지개 켜고 몸 좀 풀자는 말",
     "groups": ["special"],
     "inPlace": false
   }

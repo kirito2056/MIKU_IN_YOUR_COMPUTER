@@ -43,7 +43,7 @@ TAG_VOICES = {
     "gentle": ["다정", "수줍음"],
     "sad": ["시무룩", "화남"],
 }
-ACTION_MOTIONS = {"빙글": "spin", "팔벌리기": "arms_wide"}
+ACTION_MOTIONS = {"빙글": "spin"}
 TALK_MOTIONS = {"gesture_right", "hand_on_hip"}
 
 
@@ -132,8 +132,8 @@ class ChooseReactionTest(unittest.TestCase):
         return choose_reaction(tag, embed, TAG_VOICES, ACTION_MOTIONS, TALK_MOTIONS), len(calls)
 
     def test_vrma_action_sets_motion_without_embedding(self):
-        reaction, calls = self.choose(ReplyTag("팔벌리기", "기쁨"), expression("gesture_right"))
-        self.assertEqual(reaction, Reaction("arms_wide", "팔벌리기", "기쁨", "excited", "tagger"))
+        reaction, calls = self.choose(ReplyTag("빙글", "기쁨"), expression("gesture_right"))
+        self.assertEqual(reaction, Reaction("spin", "빙글", "기쁨", "excited", "tagger"))
         self.assertEqual(calls, 0)
 
     def test_code_action_leaves_motion_random(self):

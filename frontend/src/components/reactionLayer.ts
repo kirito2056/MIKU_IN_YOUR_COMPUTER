@@ -27,6 +27,7 @@ const ACTION_SEC: Record<string, number> = {
   박수: 1.9,
   주먹: 1.7,
   윙크: 0.7,
+  팔벌리기: 2.6,
 }
 const ATTACK_SEC = 0.3
 const RELEASE_SEC = 0.45
@@ -41,6 +42,8 @@ const WAVE_SEC = 0.42
 const WAVE_SWAY = 0.35
 const CLAP_SEC = 0.36
 const PUMP_SEC = 0.42
+const HUG_SEC = 1.3
+const HUG_SWAY = 0.12
 const WINK_IN_SEC = 0.1
 const WINK_OUT_SEC = 0.2
 const FIST_CURL = 1.35
@@ -134,6 +137,19 @@ function actionFrame(action: string, t: number, sign: number): Frame {
         arms: {
           right: { upper: [-0.25, -0.9, 0.3], lower: lerpVec([-0.1, 0.55, 0.83], [-0.1, 0.92, 0.38], pump), twist: 0, fist: true },
         },
+      }
+    }
+    case '팔벌리기': {
+      const sway = HUG_SWAY * Math.sin((2 * Math.PI * t) / HUG_SEC)
+      const pose = (side: Side): ArmPose => ({
+        upper: mirror([0.75, -0.3 + sway, 0.6], side),
+        lower: mirror([0.55 - sway, 0.05, 0.83], side),
+        twist: side === 'left' ? -Math.PI / 3 : Math.PI / 3,
+        fist: false,
+      })
+      return {
+        arms: { left: pose('left'), right: pose('right') },
+        head: { [VRMHumanBoneName.Head]: [-0.05 * w, 0, 0.06 * sign * w] },
       }
     }
     case '윙크': {
