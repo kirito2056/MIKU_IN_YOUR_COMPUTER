@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 from pathlib import Path
 
 try:
     import psycopg2
+    from psycopg2.extras import RealDictCursor
 except ImportError:
     print("psycopg2가 필요합니다: pip install psycopg2-binary")
     sys.exit(1)
@@ -34,9 +36,12 @@ ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT;
 
 
 def get_dsn() -> str:
+    env_path = DB_DIR.parent / ".env"
     if load_dotenv:
-        load_dotenv(DB_DIR.parent / ".env")
+        load_dotenv(env_path)
         load_dotenv()
+    elif "DATABASE_URL" not in os.environ and env_path.is_file():
+        sys.exit("backend/.env를 읽으려면 python-dotenv가 필요합니다: pip install python-dotenv")
     return database_url()
 
 
@@ -59,9 +64,9 @@ def bootstrap(conn) -> None:
 
 
 def applied_checksums(conn) -> dict[str, str | None]:
-    with conn.cursor() as cur:
-        cur.execute("SELECT version, checksum FROM schema_migrations")
-        return dict(cur.fetchall())
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM schema_migrations")
+        return {row["version"]: row.get("checksum") for row in cur}
 
 
 def record(cur, version: str, checksum: str) -> None:
@@ -108,18 +113,15 @@ def main() -> int:
 
     dsn = get_dsn()
     try:
-        target = psycopg2.extensions.parse_dsn(dsn)
+        psycopg2.extensions.parse_dsn(dsn)
     except psycopg2.Error:
         print("❌ DATABASE_URL 형식이 올바르지 않습니다")
         return 1
-    print(
-        f"📦 DB: {target.get('host', 'local socket')}:"
-        f"{target.get('port', '5432')}/{target.get('dbname', '')}"
-    )
-    print(f"   SQL 파일 {len(files)}개")
 
     conn = psycopg2.connect(dsn)
     try:
+        print(f"📦 DB: {conn.info.host}:{conn.info.port}/{conn.info.dbname}")
+        print(f"   SQL 파일 {len(files)}개")
         if args.expected_system_identifier:
             with conn.cursor() as cur:
                 cur.execute("SELECT current_database(), system_identifier FROM pg_control_system()")
@@ -132,9 +134,17 @@ def main() -> int:
                 cur.execute("SELECT to_regclass('public.schema_migrations') IS NOT NULL")
                 exists = cur.fetchone()[0]
             done = applied_checksums(conn) if exists else {}
+            changed = []
             for path in files:
                 state = "applied" if path.name in done else "pending"
+                stored = done.get(path.name)
+                if stored is not None and stored != checksum_of(read_sql(path)):
+                    state = "changed"
+                    changed.append(path.name)
                 print(f"  [dry-run] {path.name} ({state})")
+            if changed and not args.accept_changed and not args.force:
+                print(f"  ❌ 이미 적용된 파일의 내용이 바뀜: {', '.join(changed)}")
+                return 1
             return 0
 
         bootstrap(conn)

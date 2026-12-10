@@ -1,9 +1,9 @@
-UPDATE knowledge_facts f
+UPDATE knowledge_facts AS f
 SET is_active = false, deprecated_at = now(), updated_at = now()
 FROM (
     SELECT id, row_number() OVER (
         PARTITION BY user_id, subject, predicate, object
-        ORDER BY created_at DESC, id DESC
+        ORDER BY (embedding IS NOT NULL) DESC, created_at DESC, id DESC
     ) AS rn
     FROM knowledge_facts
     WHERE is_active
