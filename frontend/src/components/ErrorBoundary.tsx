@@ -24,7 +24,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   render() {
     if (this.state.error) {
       return (
-        <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+        <div style={{ position: 'relative', width: '100%', height: '100%', pointerEvents: 'none' }}>
           {this.props.fallback(this.state.error)}
           <button
             type="button"
@@ -40,6 +40,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               left: '50%',
               transform: 'translateX(-50%)',
               cursor: 'pointer',
+              pointerEvents: 'auto',
             }}
           >
             다시 시도
