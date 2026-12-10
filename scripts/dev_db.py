@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 BACKEND = ROOT / "backend"
@@ -25,18 +28,36 @@ def run(
     return subprocess.run(cmd, cwd=cwd or ROOT, check=check, env=env)
 
 
-def wait_postgres_healthy(timeout_sec: int = 90) -> None:
-    deadline = time.time() + timeout_sec
-    while time.time() < deadline:
-        proc = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Health.Status}}", "miku-postgres"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if proc.stdout.strip() == "healthy":
-            return
-        time.sleep(2)
+def reset_postgres() -> None:
+    config = subprocess.run(
+        ["docker", "compose", "config", "--format", "json"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    volume = json.loads(config.stdout)["volumes"]["miku_pgdata"]
+    run(["docker", "compose", "rm", "--stop", "--force", "postgres"])
+    if not volume.get("external"):
+        run(["docker", "volume", "rm", "--force", volume["name"]])
+
+
+def wait_postgres_healthy(timeout_sec: int = 90) -> dict:
+    deadline = time.monotonic() + timeout_sec
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            proc = subprocess.run(
+                ["docker", "inspect", "miku-postgres"],
+                cwd=ROOT,
+                capture_output=True,
+                timeout=remaining,
+            )
+        except subprocess.TimeoutExpired:
+            break
+        if proc.returncode == 0:
+            container = json.loads(proc.stdout)[0]
+            if container["State"].get("Health", {}).get("Status") == "healthy":
+                return container
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
     raise RuntimeError("postgres healthcheck timeout")
 
 
@@ -89,7 +110,7 @@ def postgres_identity() -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="MIKU dev DB bootstrap (Docker)")
-    parser.add_argument("--reset", action="store_true", help="docker compose down -v 후 재생성")
+    parser.add_argument("--reset", action="store_true", help="PostgreSQL 데이터 볼륨 초기화 후 재생성")
     args = parser.parse_args()
 
     if shutil.which("docker") is None:
@@ -99,13 +120,13 @@ def main() -> int:
     try:
         if args.reset:
             print("DB volume 삭제 후 재생성...")
-            run(["docker", "compose", "down", "-v"])
+            reset_postgres()
 
         print("postgres 기동...")
         run(["docker", "compose", "up", "-d", "postgres"])
 
         print("healthcheck 대기...")
-        wait_postgres_healthy()
+        container = wait_postgres_healthy()
     except (subprocess.CalledProcessError, RuntimeError) as exc:
         print(f"❌ {exc}")
         return 1
@@ -113,7 +134,13 @@ def main() -> int:
     env_file = BACKEND / ".env"
     env_example = BACKEND / ".env.example"
     if not env_file.exists() and env_example.exists():
-        env_file.write_text(env_example.read_text(encoding="utf-8"), encoding="utf-8")
+        env = dict(entry.split("=", 1) for entry in container["Config"]["Env"] if "=" in entry)
+        password = quote(env["POSTGRES_PASSWORD"], safe="")
+        port = container["NetworkSettings"]["Ports"]["5432/tcp"][0]["HostPort"]
+        url = f"postgresql://miku:{password}@localhost:{port}/miku"
+        template = env_example.read_text(encoding="utf-8")
+        contents = re.sub(r"^DATABASE_URL=.*$", f"DATABASE_URL={url}", template, flags=re.MULTILINE)
+        env_file.write_text(contents, encoding="utf-8")
         print(f"생성됨: {env_file}")
 
     try:
