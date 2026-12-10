@@ -714,35 +714,38 @@ class VisionService:
                 1,
             )
 
+        pose_landmarks = pose_res.pose_landmarks or []
+        if not pose_landmarks:
+            self._posture_issue_since.clear()
+            return PostureInfo(type="unknown", head_angle=head_angle, confidence=0.0)
+
         shoulder_alignment = None
         candidate = "normal"
-        pose_landmarks = pose_res.pose_landmarks or []
-        if pose_landmarks:
-            lm = pose_landmarks[0]
-            l_sh, r_sh = lm[11], lm[12]
-            l_ear, r_ear = lm[7], lm[8]
-            nose = lm[0]
+        lm = pose_landmarks[0]
+        l_sh, r_sh = lm[11], lm[12]
+        l_ear, r_ear = lm[7], lm[8]
+        nose = lm[0]
 
-            dx, dy = r_sh.x - l_sh.x, r_sh.y - l_sh.y
-            if abs(dx) > 1e-6:
-                shoulder_alignment = round(
-                    math.degrees(math.atan2(dy * frame_height, dx * frame_width)) - 180.0,
-                    1,
-                )
-                if shoulder_alignment < -180:
-                    shoulder_alignment += 360
+        dx, dy = r_sh.x - l_sh.x, r_sh.y - l_sh.y
+        if abs(dx) > 1e-6:
+            shoulder_alignment = round(
+                math.degrees(math.atan2(dy * frame_height, dx * frame_width)) - 180.0,
+                1,
+            )
+            if shoulder_alignment < -180:
+                shoulder_alignment += 360
 
-            shoulder_w = abs(dx)
-            shoulder_mid_y = (l_sh.y + r_sh.y) / 2
-            ear_z = (l_ear.z + r_ear.z) / 2
-            shoulder_z = (l_sh.z + r_sh.z) / 2
+        shoulder_w = abs(dx)
+        shoulder_mid_y = (l_sh.y + r_sh.y) / 2
+        ear_z = (l_ear.z + r_ear.z) / 2
+        shoulder_z = (l_sh.z + r_sh.z) / 2
 
-            if shoulder_alignment is not None and abs(shoulder_alignment) > 10:
-                candidate = "leaning_left" if shoulder_alignment > 0 else "leaning_right"
-            elif ear_z - shoulder_z < -0.25 and (head_angle is None or head_angle < -8):
-                candidate = "forward_head"
-            elif shoulder_w > 1e-6 and (shoulder_mid_y - nose.y) / shoulder_w < 0.45:
-                candidate = "slouching"
+        if shoulder_alignment is not None and abs(shoulder_alignment) > 10:
+            candidate = "leaning_left" if shoulder_alignment > 0 else "leaning_right"
+        elif ear_z - shoulder_z < -0.25 and (head_angle is None or head_angle < -8):
+            candidate = "forward_head"
+        elif shoulder_w > 1e-6 and (shoulder_mid_y - nose.y) / shoulder_w < 0.45:
+            candidate = "slouching"
 
         if candidate == "normal":
             self._posture_issue_since.clear()
@@ -750,7 +753,7 @@ class VisionService:
                 type="normal",
                 head_angle=head_angle,
                 shoulder_alignment=shoulder_alignment,
-                confidence=0.8 if pose_landmarks else 0.3,
+                confidence=0.8,
             )
 
         first_seen = self._posture_issue_since.setdefault(candidate, now)

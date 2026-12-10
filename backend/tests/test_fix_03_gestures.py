@@ -143,6 +143,19 @@ def test_shoulder_angle_uses_frame_aspect_ratio():
     assert result.type == "normal"
 
 
+def test_missing_body_is_unknown_posture_not_normal():
+    service = VisionService()
+    landmarks = [point() for _ in range(33)]
+    landmarks[0] = point(y=0.1)
+    landmarks[11] = point(x=0.7, y=0.5)
+    landmarks[12] = point(x=0.3, y=0.5 + 0.4 * math.tan(math.radians(20)))
+    service._analyze_posture(face_result(), SimpleNamespace(pose_landmarks=[landmarks]), 10, 1, 1)
+    result = service._analyze_posture(face_result(), SimpleNamespace(pose_landmarks=[]), 11, 1, 1)
+    assert result.type == "unknown"
+    assert result.confidence == 0.0
+    assert service._posture_issue_since == {}
+
+
 def test_reversals_measure_return_motion_from_the_actual_extreme():
     assert _count_reversals([0, 0.1, 0.13, 0.045, 0.075, 0.14], 0.08) == 2
 

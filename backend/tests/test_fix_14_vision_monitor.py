@@ -183,3 +183,12 @@ await element('btnPickCam').listeners.click();
 assert.match(element('camHint').textContent, /캡처 복구 실패: MediaPipe 모델 없음/);
 assert.equal(element('camList').children.length, 0);
 """)
+
+
+def test_unobserved_posture_is_not_shown_as_normal():
+    run_browser_check(r"""
+const empty = frame(1, 10);
+empty.posture = {type: 'unknown', head_angle: null, shoulder_alignment: null, confidence: 0};
+render({running: true, eye1: empty});
+assert.equal(element('postureMain').textContent, '관측 불가');
+""")
