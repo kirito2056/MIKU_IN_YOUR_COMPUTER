@@ -2,11 +2,13 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
 
-WORKDIR /app/backend
+ARG PROJECT_ROOT=/app
+WORKDIR ${PROJECT_ROOT}/backend
 
 COPY requirements.txt .
-RUN grep -vE '^(mediapipe|opencv-python)' requirements.txt > requirements-server.txt \
-    && pip install --no-cache-dir -r requirements-server.txt
+RUN sed -e '/^mediapipe==/d' -e 's/^opencv-python==/opencv-python-headless==/' requirements.txt > requirements-server.txt \
+    && pip install --no-cache-dir -r requirements-server.txt \
+    && python -c "import cv2"
 
 COPY . .
 

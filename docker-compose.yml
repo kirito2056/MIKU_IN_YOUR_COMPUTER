@@ -1,7 +1,6 @@
 services:
   postgres:
     image: pgvector/pgvector:pg17
-    container_name: miku-postgres
     environment:
       POSTGRES_USER: miku
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-miku}
@@ -20,7 +19,6 @@ services:
   llm:
     profiles: ["server"]
     image: ghcr.io/ggml-org/llama.cpp:server
-    container_name: miku-llm
     command:
       - -m
       - /models/${LLAMA_GGUF_FILE:-miku_gemma4_v6_Q4_K_M.gguf}
@@ -35,7 +33,7 @@ services:
       - -t
       - "${LLAMA_THREADS:-12}"
       - --no-webui
-    cpuset: "${LLAMA_CPUSET:-0-11}"
+    cpuset: "${LLAMA_CPUSET:-}"
     volumes:
       - ./backend/models:/models:ro
     ports:
@@ -50,7 +48,6 @@ services:
   embed:
     profiles: ["server"]
     image: ghcr.io/ggml-org/llama.cpp:server
-    container_name: miku-embed
     command:
       - -m
       - /models/embeddinggemma/embeddinggemma-300M-Q8_0.gguf
@@ -62,7 +59,7 @@ services:
       - -t
       - "4"
       - --no-webui
-    cpuset: "${EMBED_CPUSET:-12-15}"
+    cpuset: "${EMBED_CPUSET:-}"
     volumes:
       - ./backend/models:/models:ro
     healthcheck:
@@ -74,10 +71,18 @@ services:
 
   backend:
     profiles: ["server"]
-    build: ./backend
-    container_name: miku-backend
+    build:
+      context: ./backend
+      args:
+        PROJECT_ROOT: ${MIKU_PROJECT_ROOT:-${PWD:-/app}}
+    env_file:
+      - path: ./backend/.env
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
-      DATABASE_URL: postgresql://miku:${POSTGRES_PASSWORD:-miku}@postgres:5432/miku
+      DATABASE_URL: postgresql://miku@postgres:5432/miku
+      PGPASSWORD: ${POSTGRES_PASSWORD:-miku}
       LLAMA_SERVER_URL: http://llm:8080
       LLAMA_AUTOSTART: "false"
       EMBED_SERVER_URL: http://embed:8080
@@ -85,8 +90,16 @@ services:
       VISION_AUTOSTART: "false"
       IDLE_ENABLED: "${IDLE_ENABLED:-false}"
       IDLE_ACTIVITY: "false"
+    command:
+      - sh
+      - -ec
+      - |
+        export TTS_API_URL="$$(printf '%s' "$${TTS_API_URL:-http://localhost:9880}" |
+          sed -E 's@^(https?://)(localhost|127\.0\.0\.1|\[::1\])([:/]|$$)@\1host.docker.internal\3@')"
+        exec uvicorn main:app --host 0.0.0.0 --port 8000
     volumes:
-      - ./frontend/src/motions.json:/app/frontend/src/motions.json:ro
+      - ./frontend/src/motions.json:${MIKU_PROJECT_ROOT:-${PWD:-/app}}/frontend/src/motions.json:ro
+      - ./voice:${MIKU_PROJECT_ROOT:-${PWD:-/app}}/voice:ro
     ports:
       - "127.0.0.1:${BACKEND_HOST_PORT:-8010}:8000"
     depends_on:
