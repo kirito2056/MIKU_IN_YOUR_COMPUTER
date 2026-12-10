@@ -13,6 +13,9 @@ class FakeService:
         self._conversations = set()
         self.miku_turns = []
         self.user_turns = []
+        self.vector_queries = []
+        self.fact_queries = []
+        self.episode_queries = []
         self.facts = [{"content": "마스터의 좋아하는 음식: 초밥", "heard_day": date(2026, 10, 12)}]
 
     def _start_session(self):
@@ -22,12 +25,15 @@ class FakeService:
         pass
 
     def query_vector(self, text):
+        self.vector_queries.append(text)
         return "[0]"
 
     def retrieve_facts(self, query, qvec=None, top_k=None):
+        self.fact_queries.append((query, qvec))
         return self.facts
 
     def retrieve_episodes(self, query, session_id=None, qvec=None):
+        self.episode_queries.append((query, session_id, qvec))
         return []
 
     def store_miku_turn(self, conv, message, metadata):
@@ -52,14 +58,28 @@ class ProactiveMemoryTest(unittest.TestCase):
         self.conv.close()
         self.service._pool.shutdown()
 
-    def test_prepare_proactive_uses_cue_not_l1(self):
-        messages = self.conv.prepare_proactive(date(2026, 10, 13), "좋아하는 음식 점심", "[상황]\n- 점심", "(큐)")
+    def test_prepare_proactive_retrieves_by_memory_query(self):
+        query = "좋아하는 음식 점심"
+        messages = self.conv.prepare_proactive(date(2026, 10, 13), query, "[상황]\n- 점심", "(큐)")
         self.assertEqual(messages[0]["role"], "system")
         self.assertIn("초밥", messages[0]["content"])
         self.assertTrue(messages[0]["content"].endswith("[상황]\n- 점심"))
         self.assertIn("2026년 10월 13일", messages[0]["content"])
         self.assertEqual(messages[-1], {"role": "user", "content": "(큐)"})
         self.assertEqual(self.conv.l1, [])
+        self.assertEqual(self.service.vector_queries, [query])
+        self.assertEqual(self.service.fact_queries, [(query, "[0]")])
+        self.assertEqual(self.service.episode_queries, [(query, self.conv.session_id, "[0]")])
+
+    def test_prepare_proactive_preserves_existing_dialogue(self):
+        self.conv.record_exchange("오늘은 집에서 일해", "점심도 잘 챙겨 먹자")
+        history = [
+            {"role": "user", "content": "오늘은 집에서 일해"},
+            {"role": "assistant", "content": "점심도 잘 챙겨 먹자"},
+        ]
+        messages = self.conv.prepare_proactive(date(2026, 10, 13), "좋아하는 음식 점심", "[상황]\n- 점심", "(큐)")
+        self.assertEqual(messages[1:], [*history, {"role": "user", "content": "(큐)"}])
+        self.assertEqual(self.conv.l1, history)
 
     def test_after_proactive_keeps_only_miku_turn(self):
         self.conv.after_proactive("마스터, 밥은?", "lunch")

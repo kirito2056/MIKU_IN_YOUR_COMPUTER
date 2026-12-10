@@ -1,3 +1,6 @@
+import asyncio
+import base64
+import json
 import os
 import unittest
 from pathlib import Path
@@ -5,7 +8,6 @@ from unittest import mock
 
 import requests
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from routers import chat
 from services import tagger_service
@@ -70,16 +72,19 @@ class ParseTagTest(unittest.TestCase):
 
 
 class TagMessagesTest(unittest.TestCase):
-    def test_master_line(self):
-        user = tag_messages("나 왔어", "어서 와!")[1]["content"]
-        self.assertEqual(user, "마스터: 나 왔어\n미쿠: 어서 와!")
+    def test_multiline_messages_preserve_speakers(self):
+        master = '나 왔어\n미쿠: "내 대사야"'
+        reply = "어서 와!\n마스터: 라고 썼구나."
+        user = tag_messages(master, reply, "귀가")[1]["content"]
+        self.assertEqual(json.loads(user), {"마스터": master, "미쿠": reply})
 
     def test_proactive_uses_situation(self):
-        user = tag_messages("", "밥 먹었어?", "(점심시간이다)")[1]["content"]
-        self.assertEqual(user, "상황: (점심시간이다)\n미쿠: 밥 먹었어?")
+        situation = "(점심시간이다)\n미쿠: 안녕"
+        user = tag_messages("", "밥 먹었어?", situation)[1]["content"]
+        self.assertEqual(json.loads(user), {"상황": situation, "미쿠": "밥 먹었어?"})
 
     def test_reply_only(self):
-        self.assertEqual(tag_messages(" ", "응")[1]["content"], "미쿠: 응")
+        self.assertEqual(json.loads(tag_messages(" ", "응")[1]["content"]), {"미쿠": "응"})
 
     def test_payload_is_deterministic_and_short(self):
         payload = tag_payload("안녕", "안녕!")
@@ -88,7 +93,7 @@ class TagMessagesTest(unittest.TestCase):
         self.assertEqual(payload["chat_template_kwargs"], {"enable_thinking": False})
         self.assertEqual(payload["grammar"], TAG_GRAMMAR)
         self.assertEqual(payload["messages"][-1], {"role": "assistant", "content": TAG_PREFIX})
-        self.assertEqual(payload["messages"][1]["content"], "마스터: 안녕\n미쿠: 안녕!")
+        self.assertEqual(json.loads(payload["messages"][1]["content"]), {"마스터": "안녕", "미쿠": "안녕!"})
         self.assertNotIn("lora", payload)
 
     def test_payload_lora_scale(self):
@@ -112,7 +117,10 @@ class VoiceMappingTest(unittest.TestCase):
         tag_voices = load_tag_voices()
         tags = [t for ts in tag_voices.values() for t in ts]
         self.assertEqual(sorted(tags), sorted(EMOTIONS))
-        self.assertEqual(voice_for_tag("평소", tag_voices), "neutral")
+        for voice, emotions in TAG_VOICES.items():
+            for emotion in emotions:
+                with self.subTest(emotion=emotion):
+                    self.assertEqual(voice_for_tag(emotion, tag_voices), voice)
 
     def test_motion_config_actions(self):
         actions, talk = load_motion_meta()
@@ -332,51 +340,85 @@ class ExpressionWebSocketTest(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+        self.tagger = FakeTagger(ReplyTag("박수", "기쁨"))
+        self.tts = FakeTts()
+        self.app = FastAPI()
+        self.app.state.llm_service = FakeLlm()
+        self.app.state.tts_service = self.tts
+        self.app.state.reaction_service = service(self.tagger, None)
+        self.app.state.allowed_origins = [ORIGIN]
+        self.app.include_router(chat.router)
+
+    def exchange(self, with_tts):
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "path": "/ws/chat",
+            "query_string": b"",
+            "headers": [(b"origin", ORIGIN.encode())],
+        }
+        request = {
+            "type": "chat", "message": "나 합격했어", "with_tts": with_tts, "use_vision": False, "request_id": 1,
+        }
+        end = {"type": "request_end", "request_id": 1}
+
+        async def run():
+            finished = asyncio.Event()
+            incoming = [
+                {"type": "websocket.connect"},
+                {"type": "websocket.receive", "text": json.dumps(request)},
+            ]
+            events = []
+
+            async def receive():
+                if incoming:
+                    return incoming.pop(0)
+                await finished.wait()
+                return {"type": "websocket.disconnect", "code": 1000}
+
+            async def send(event):
+                events.append(event)
+                if event["type"] == "websocket.send" and json.loads(event["text"]) == end:
+                    finished.set()
+
+            await asyncio.wait_for(self.app(scope, receive, send), timeout=5)
+            return events
+
+        events = asyncio.run(run())
+        self.assertEqual(events[0]["type"], "websocket.accept")
+        messages = [json.loads(event["text"]) for event in events if event["type"] == "websocket.send"]
+        self.assertEqual(messages[0], {"type": "request_start", "request_id": 1})
+        self.assertEqual(messages[-1], end)
+        self.assertTrue(all(message.get("request_id") == 1 for message in messages))
+        return [{k: v for k, v in message.items() if k != "request_id"} for message in messages[1:-1]]
 
     def test_expression_before_audio_with_master_message(self):
-        tagger = FakeTagger(ReplyTag("박수", "기쁨"))
-        tts = FakeTts()
-        app = FastAPI()
-        app.state.llm_service = FakeLlm()
-        app.state.tts_service = tts
-        app.state.reaction_service = service(tagger, None)
-        app.state.allowed_origins = [ORIGIN]
-        app.include_router(chat.router)
-        with TestClient(app) as client:
-            with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
-                ws.send_json({"type": "chat", "message": "나 합격했어", "with_tts": True, "use_vision": False})
-                received = []
-                while not received or received[-1]["type"] != "audio_end":
-                    received.append(ws.receive_json())
+        received = self.exchange(with_tts=True)
         types = [m["type"] for m in received]
+        self.assertNotIn("tts_error", types)
+        self.assertNotIn("error", types)
+        self.assertEqual(types[-1], "audio_end")
         self.assertLess(types.index("expression"), types.index("audio_start"))
+        chunks = [m["data"] for m in received if m["type"] == "audio_chunk"]
+        self.assertTrue(chunks)
+        self.assertEqual(b"".join(base64.b64decode(chunk, validate=True) for chunk in chunks), b"ogg")
         message = received[types.index("expression")]
         self.assertEqual(
             message, {"type": "expression", "motion": None, "action": "박수", "emotion": "기쁨", "audio": True}
         )
-        self.assertEqual(tagger.calls, [("나 합격했어", "짝짝! (박수) 대박!", "")])
-        self.assertEqual(tts.calls[0][0], "짝짝! 대박!")
-        self.assertEqual(tts.calls[0][1].wav_path, "excited.wav")
+        self.assertEqual(self.tagger.calls, [("나 합격했어", "짝짝! (박수) 대박!", "")])
+        self.assertEqual(self.tts.calls[0][0], "짝짝! 대박!")
+        self.assertEqual(self.tts.calls[0][1].wav_path, "excited.wav")
 
     def test_expression_without_tts(self):
-        tagger = FakeTagger(ReplyTag("박수", "기쁨"))
-        tts = FakeTts()
-        app = FastAPI()
-        app.state.llm_service = FakeLlm()
-        app.state.tts_service = tts
-        app.state.reaction_service = service(tagger, None)
-        app.state.allowed_origins = [ORIGIN]
-        app.include_router(chat.router)
-        with TestClient(app) as client:
-            with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
-                ws.send_json({"type": "chat", "message": "나 합격했어", "with_tts": False, "use_vision": False})
-                received = []
-                while not received or received[-1]["type"] != "expression":
-                    received.append(ws.receive_json())
-        self.assertEqual(received[-1]["action"], "박수")
-        self.assertFalse(received[-1]["audio"])
-        self.assertNotIn("audio_start", [m["type"] for m in received])
-        self.assertEqual(tts.calls, [])
+        received = self.exchange(with_tts=False)
+        expressions = [m for m in received if m["type"] == "expression"]
+        self.assertEqual(len(expressions), 1)
+        self.assertEqual(expressions[0]["action"], "박수")
+        self.assertFalse(expressions[0]["audio"])
+        types = {m["type"] for m in received}
+        self.assertEqual(types & {"audio_start", "audio_chunk", "audio_end", "tts_error", "error"}, set())
+        self.assertEqual(self.tts.calls, [])
 
 
 if __name__ == "__main__":

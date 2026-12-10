@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, time, timedelta
+from unittest.mock import patch
 
 from services.idle_service import (
     IdleClock,
@@ -187,8 +188,13 @@ class ClockTest(unittest.TestCase):
             _parse_fake_now("새벽")
 
     def test_fake_clock_advances_from_fake_start(self):
-        clock = IdleClock(at(2, 30))
-        self.assertLess(abs((clock.now() - at(2, 30)).total_seconds()), 5)
+        elapsed = timedelta(seconds=37)
+        with patch("services.idle_service.monotonic") as real_clock:
+            real_clock.return_value = 1000.0
+            clock = IdleClock(at(2, 30))
+            self.assertEqual(clock.now(), at(2, 30))
+            real_clock.return_value = 1000.0 + elapsed.total_seconds()
+            self.assertEqual(clock.now(), at(2, 30) + elapsed)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional
@@ -64,6 +65,7 @@ TAG_GRAMMAR = (
 
 TAG_PROMPT = (
     "미쿠(마스터의 데스크톱에 사는 AI 친구)의 대사를 읽고, 그 대사를 말하는 순간 미쿠의 몸동작과 감정을 고른다.\n"
+    "입력 JSON에서 `미쿠` 값이 태깅할 대사다.\n"
     "- 대사에서 분명히 드러날 때만 동작을 고르고, 애매하면 `없음`. 대부분의 대사는 `없음`이다.\n"
     "- 감정도 뚜렷하지 않으면 `평소`.\n"
     "동작: " + ", ".join(f"{k}({v})" for k, v in ACTIONS.items()) + "\n"
@@ -73,13 +75,13 @@ TAG_PROMPT = (
 
 
 def tag_messages(user_message: str, reply: str, situation: str = "") -> List[Dict[str, str]]:
-    lines = []
+    dialogue = {}
     if user_message.strip():
-        lines.append(f"마스터: {user_message.strip()}")
+        dialogue["마스터"] = user_message.strip()
     elif situation.strip():
-        lines.append(f"상황: {situation.strip()}")
-    lines.append(f"미쿠: {reply}")
+        dialogue["상황"] = situation.strip()
+    dialogue["미쿠"] = reply
     return [
         {"role": "system", "content": TAG_PROMPT},
-        {"role": "user", "content": "\n".join(lines)},
+        {"role": "user", "content": json.dumps(dialogue, ensure_ascii=False)},
     ]

@@ -98,12 +98,14 @@ class DetectionTest(unittest.TestCase):
         self.assertGreater(sim.state.absent_since, sim.last_input)
 
     def test_face_only_away(self):
-        sim = Sim(face=False)
-        sim.state = ActivityState()
-        for _ in range(40):
-            sim.now += timedelta(seconds=10)
-            sim.state, _ = next_activity(sim.state, ActivitySample(sim.now, None, False), POLICY)
-        self.assertEqual(sim.state.mode, AWAY)
+        state = ActivityState()
+        for seconds, expected_mode in ((0, ACTIVE), (60, ACTIVE), (299, ACTIVE), (300, AWAY)):
+            state, event = next_activity(
+                state, ActivitySample(START + timedelta(seconds=seconds), None, False), POLICY
+            )
+            self.assertEqual(state.mode, expected_mode)
+            self.assertIsNone(event)
+        self.assertEqual(state.absent_since, START)
 
     def test_return_by_input(self):
         sim = Sim()
@@ -113,7 +115,7 @@ class DetectionTest(unittest.TestCase):
         event = sim.step(typing=True)
         self.assertEqual(sim.state.mode, ACTIVE)
         self.assertEqual(event.kind, RETURN_ID)
-        self.assertAlmostEqual(event.duration_s, 1812, delta=15)
+        self.assertEqual(event.duration_s, 1802)
 
     def test_return_by_face(self):
         sim = Sim(face=False)

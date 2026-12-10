@@ -61,8 +61,8 @@ def test_long_context_and_reply_fit_with_output_space(tagger_http, user, situati
     payload = tagger_http["completions"][-1]
     content = payload["messages"][1]["content"]
     assert tagger_http["token_count"](payload["messages"]) + TAG_MAX_TOKENS <= 1024
-    assert content.startswith("마스터: " if user else "상황: ")
-    assert "\n미쿠: " in content
+    fields = json.loads(content)
+    assert list(fields) == ["마스터" if user else "상황", "미쿠"]
     assert "�" not in content
     assert len(content) < len(user or situation) + len(reply)
     assert tagger_http["templates"]
@@ -75,7 +75,7 @@ def test_large_input_is_preserved_when_tokenizer_reports_it_fits(tagger_http):
 
     service.tag(user, reply)
 
-    assert tagger_http["completions"][-1]["messages"][1]["content"] == f"마스터: {user}\n미쿠: {reply}"
+    assert json.loads(tagger_http["completions"][-1]["messages"][1]["content"]) == {"마스터": user, "미쿠": reply}
     assert tagger_http["templates"]
 
 
@@ -98,7 +98,7 @@ def test_small_warmed_query_uses_completion_without_tokenization(tagger_http):
     calls = tagger_http["post"].call_args_list
     assert len(calls) == 1
     assert calls[0].args[0].endswith("/v1/chat/completions")
-    assert tagger_http["completions"][-1]["messages"][1]["content"] == "마스터: 안녕\n미쿠: 안녕!"
+    assert json.loads(tagger_http["completions"][-1]["messages"][1]["content"]) == {"마스터": "안녕", "미쿠": "안녕!"}
 
 
 def test_automatic_context_uses_server_limit(tagger_http):
