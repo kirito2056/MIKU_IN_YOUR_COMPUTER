@@ -1,9 +1,10 @@
-import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { FEET_FROM_BOTTOM, HEAD_FROM_BOTTOM, Scene3D } from './components/Scene3D'
 import { ChatPanel } from './components/ChatPanel'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { usePerchTarget } from './hooks/usePerchTarget'
 import { useAvatarStore } from './stores/avatarStore'
+import { setClickThrough } from './utils/clickThrough'
 
 const HOME_RIGHT = 440
 const PERCH_SCALE = 0.5
@@ -22,9 +23,9 @@ const CORNER_HOLD_MS = 5000
 const CORNER_SLIDE_MS = 900
 const CORNER_HIDDEN = 0.3
 
-type Viewport = { width: number; height: number }
+type Viewport = { width: number; height: number; zoomFactor: number }
 type Box = { left: number; top: number; width: number; height: number }
-type CornerPhase = 'leaving' | 'hiding' | 'returning' | null
+type CornerPhase = 'away' | 'returning' | null
 
 function ModelLoadingFallback() {
   return (
@@ -61,10 +62,16 @@ function ModelErrorFallback({ error }: { error: Error }) {
   )
 }
 
+function readViewport(): Viewport {
+  const width = window.innerWidth
+  const zoomFactor = width > 0 && window.outerWidth > 0 ? window.outerWidth / width : 1
+  return { width, height: window.innerHeight, zoomFactor }
+}
+
 function useViewport(): Viewport {
-  const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight })
+  const [viewport, setViewport] = useState(readViewport)
   useEffect(() => {
-    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
+    const onResize = () => setViewport(readViewport())
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
@@ -74,7 +81,9 @@ function useViewport(): Viewport {
 function homeBox(viewport: Viewport): Box {
   const height = Math.min(1440, viewport.height)
   const width = height * 2 / 3
-  return { left: viewport.width - HOME_RIGHT - width, top: viewport.height - height, width, height }
+  const spareWidth = viewport.width - width
+  const left = spareWidth < 0 ? spareWidth / 2 : Math.max(0, spareWidth - HOME_RIGHT)
+  return { left, top: viewport.height - height, width, height }
 }
 
 function cornerBox(viewport: Viewport): Box {
@@ -82,38 +91,22 @@ function cornerBox(viewport: Viewport): Box {
   return { ...home, left: -home.width * CORNER_HIDDEN }
 }
 
-function useCornerRetreat(): CornerPhase {
-  const reaction = useAvatarStore((s) => s.reaction)
-  const [phase, setPhase] = useState<CornerPhase>(null)
-
-  useEffect(() => {
-    if (reaction?.action !== CORNER_ACTION) return
-    setPhase('leaving')
-    const hide = setTimeout(() => setPhase('hiding'), CORNER_SLIDE_MS)
-    const back = setTimeout(() => setPhase('returning'), CORNER_SLIDE_MS + CORNER_HOLD_MS)
-    const done = setTimeout(() => setPhase(null), 2 * CORNER_SLIDE_MS + CORNER_HOLD_MS)
-    return () => {
-      clearTimeout(hide)
-      clearTimeout(back)
-      clearTimeout(done)
-    }
-  }, [reaction])
-
-  return phase
-}
-
-function perchBox(target: PerchTarget, viewportHeight: number): Box {
-  const height = Math.min(1440, viewportHeight) * PERCH_SCALE
+function perchBox(target: PerchTarget, viewport: Viewport): Box {
+  const height = Math.min(1440, viewport.height) * PERCH_SCALE
   const width = height * 2 / 3
-  const span = target.right - target.left
-  const anchor = target.left + span * PERCH_ANCHOR
-  const centerX = Math.min(Math.max(anchor, target.left + PERCH_EDGE_MARGIN), target.right - PERCH_EDGE_MARGIN)
+  const left = Math.max(0, target.left)
+  const right = Math.min(viewport.width, target.right)
+  const span = right - left
+  const margin = Math.min(PERCH_EDGE_MARGIN, span / 2)
+  const anchor = left + span * PERCH_ANCHOR
+  const centerX = Math.min(Math.max(anchor, left + margin), right - margin)
   return { left: centerX - width / 2, top: target.top + height * FEET_FROM_BOTTOM - height, width, height }
 }
 
 function perchSpot(target: PerchTarget | null, viewportHeight: number): PerchTarget | null {
   const perchHeight = Math.min(1440, viewportHeight) * PERCH_SCALE
-  return target && !target.blocked && target.top >= perchHeight * HEAD_FROM_BOTTOM ? target : null
+  const headroom = perchHeight * (HEAD_FROM_BOTTOM - FEET_FROM_BOTTOM)
+  return target && !target.blocked && target.top >= headroom ? target : null
 }
 
 function fallDuration(from: PerchTarget, viewport: Viewport): number {
@@ -182,14 +175,40 @@ function useLandingPerchSpot(target: PerchTarget | null, viewport: Viewport, gro
   return { spot: shown, visible, fallMs }
 }
 
-function useReportPerchFeet(spot: PerchTarget | null, viewportHeight: number) {
+function useCornerRetreat(target: PerchTarget | null, viewport: Viewport) {
+  const retreatId = useAvatarStore((s) => s.reaction?.action === CORNER_ACTION ? s.reaction.id : null)
+  const [corner, setCorner] = useState<CornerPhase>(null)
+  const landing = useLandingPerchSpot(target, viewport, corner !== null)
+  const onGround = landing.spot === null && landing.fallMs === 0
+
   useEffect(() => {
-    if (!spot) return
-    const box = perchBox(spot, viewportHeight)
+    if (retreatId !== null) setCorner('away')
+    else setCorner((phase) => phase === null ? null : 'returning')
+  }, [retreatId])
+
+  useEffect(() => {
+    if (!corner || !onGround) return
+    const timer = corner === 'away'
+      ? setTimeout(() => setCorner('returning'), CORNER_SLIDE_MS + CORNER_HOLD_MS)
+      : setTimeout(() => setCorner(null), CORNER_SLIDE_MS)
+    return () => clearTimeout(timer)
+  }, [corner, onGround, retreatId])
+
+  return { ...landing, corner }
+}
+
+function useReportPerchFeet(target: PerchTarget | null, viewport: Viewport) {
+  useEffect(() => {
+    if (!target) return
+    const box = perchBox(target, viewport)
     const center = box.left + box.width / 2
     const half = box.width * FEET_HALF_WIDTH
-    window.miku?.setPerchFeet?.({ id: spot.id, from: center - half - spot.left, to: center + half - spot.left })
-  }, [spot, viewportHeight])
+    window.miku?.setPerchFeet?.({
+      id: target.id,
+      from: (center - half - target.left) * viewport.zoomFactor,
+      to: (center + half - target.left) * viewport.zoomFactor,
+    })
+  }, [target, viewport])
 }
 
 function modelBoxStyle(
@@ -214,7 +233,7 @@ function modelBoxStyle(
     return { ...homeBox(viewport), opacity, transition: fade }
   }
   return {
-    ...perchBox(target, viewport.height),
+    ...perchBox(target, viewport),
     opacity,
     transition: follow ? `left ${PERCH_FOLLOW_MS}ms linear, top ${PERCH_FOLLOW_MS}ms linear, ${fade}` : fade,
   }
@@ -222,11 +241,18 @@ function modelBoxStyle(
 
 function App() {
   const [currentMotion, setCurrentMotion] = useState<string | null>(null)
-  const perchTarget = usePerchTarget()
+  const targetDip = usePerchTarget()
   const viewport = useViewport()
-  const corner = useCornerRetreat()
-  const { spot, visible, fallMs } = useLandingPerchSpot(perchTarget, viewport, corner !== null)
-  useReportPerchFeet(spot, viewport.height)
+  const { width, zoomFactor } = viewport
+  const target = useMemo(() => {
+    if (!targetDip) return null
+    const left = targetDip.left / zoomFactor
+    const right = targetDip.right / zoomFactor
+    if (right <= 0 || left >= width) return null
+    return { ...targetDip, left, right, top: targetDip.top / zoomFactor }
+  }, [targetDip, width, zoomFactor])
+  const { spot, visible, fallMs, corner } = useCornerRetreat(target, viewport)
+  useReportPerchFeet(target, viewport)
   const prevSpotId = useRef<string | null>(null)
   const followSameSpot = spot !== null && spot.id === prevSpotId.current
   useEffect(() => {
@@ -240,12 +266,16 @@ function App() {
       height: '100vh',
       overflow: 'hidden',
     }}>
-      <div style={{
-        position: 'absolute',
-        ...modelBoxStyle(spot, followSameSpot, visible, fallMs, corner, viewport),
-        boxSizing: 'border-box',
-        pointerEvents: 'auto',
-      }}>
+      <div
+        onPointerEnter={() => setClickThrough(false)}
+        onPointerLeave={() => setClickThrough(true)}
+        style={{
+          position: 'absolute',
+          ...modelBoxStyle(spot, followSameSpot, visible, fallMs, corner, viewport),
+          boxSizing: 'border-box',
+          pointerEvents: 'auto',
+        }}
+      >
         <ErrorBoundary fallback={(error) => <ModelErrorFallback error={error} />}>
           <Suspense fallback={<ModelLoadingFallback />}>
             <Scene3D onMotionSelect={setCurrentMotion} perched={spot !== null} />
@@ -253,7 +283,22 @@ function App() {
         </ErrorBoundary>
       </div>
 
-      <ChatPanel currentMotion={currentMotion} />
+      <ErrorBoundary fallback={(error) => (
+        <div role="alert" style={{
+          position: 'absolute',
+          right: '40px',
+          bottom: '40px',
+          maxWidth: '400px',
+          color: '#fca5a5',
+          backgroundColor: 'rgba(0, 0, 0, 0.75)',
+          overflowWrap: 'anywhere',
+          pointerEvents: 'none',
+        }}>
+          채팅을 시작하지 못했어요: {error.message}
+        </div>
+      )}>
+        <ChatPanel currentMotion={currentMotion} />
+      </ErrorBoundary>
     </div>
   )
 }
