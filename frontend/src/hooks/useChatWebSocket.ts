@@ -77,6 +77,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
   const pendingReaction = useRef<{ action: string; emotion: string } | null>(null)
   const playbackId = useRef(0)
   const lastServerError = useRef<string | null>(null)
+  const settingsRef = useRef<{ withTts: boolean } | null>(null)
   const unmounted = useRef(false)
 
   const [status, setStatus] = useState<ConnectionStatus>('connecting')
@@ -152,6 +153,9 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
       requestMarkersObserved.current = false
       setStatus('connected')
       setStatusMessage('연결됨')
+      if (settingsRef.current) {
+        ws.send(JSON.stringify({ type: 'settings', with_tts: settingsRef.current.withTts }))
+      }
       if (keepaliveTimer.current) clearInterval(keepaliveTimer.current)
       keepaliveTimer.current = setInterval(() => {
         if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
@@ -392,5 +396,13 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
     [armTurnTimeout],
   )
 
-  return { status, statusMessage, sendMessage, ttsError }
+  const updateSettings = useCallback((settings: { withTts: boolean }) => {
+    settingsRef.current = settings
+    const ws = wsRef.current
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'settings', with_tts: settings.withTts }))
+    }
+  }, [])
+
+  return { status, statusMessage, sendMessage, ttsError, updateSettings }
 }

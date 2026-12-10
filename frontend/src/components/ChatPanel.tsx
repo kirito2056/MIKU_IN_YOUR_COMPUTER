@@ -93,11 +93,15 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
     const message = { id: nextId(), role, content }
     setMessages((prev) => [...prev, message].slice(-MAX_HISTORY_MESSAGES))
   }, [])
-  const { status, statusMessage, sendMessage, ttsError } = useChatWebSocket({
+  const { status, statusMessage, sendMessage, ttsError, updateSettings } = useChatWebSocket({
     onProactiveMessage: (message) => appendMessage('assistant', message),
   })
   const [input, setInput] = useState('')
   const [withTts, setWithTts] = useState(true)
+
+  useEffect(() => {
+    updateSettings({ withTts })
+  }, [updateSettings, withTts])
   const [isSending, setIsSending] = useState(false)
   const [streamingText, setStreamingText] = useState<string | null>(null)
   const historyRef = useRef<HTMLDivElement>(null)
