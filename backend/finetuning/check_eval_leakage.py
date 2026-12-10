@@ -1,4 +1,4 @@
-import json
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -8,8 +8,9 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from evals import scenarios
+from finetuning.model_utils import load_chat_records, resolve_backend_path
 
-DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
+DATASETS_DIR = Path(__file__).resolve().parent / "datasets" / "miku_chat"
 MIN_SUBSTRING_LEN = 8
 
 ENTITY_PATTERNS = {
@@ -51,33 +52,39 @@ def eval_prompts() -> list:
     return prompts
 
 
-def training_records() -> list:
-    out = []
-    for fp in sorted(DATASETS_DIR.rglob("*.json")):
-        if fp.name.startswith("_"):
-            continue
-        data = json.loads(fp.read_text(encoding="utf-8"))
-        for i, record in enumerate(data):
-            if isinstance(record, dict) and "messages" in record:
-                out.append((f"{fp.relative_to(DATASETS_DIR).as_posix()}#{i}", record["messages"]))
-    return out
+def training_records(dataset_path: str | Path | None = None) -> list:
+    path = DATASETS_DIR if dataset_path is None else resolve_backend_path(str(dataset_path))
+    sources = []
+    records = load_chat_records(path, sources)
+    if not records:
+        raise ValueError(f"학습할 대화 레코드가 없습니다: {path}")
+    return [(source, record["messages"]) for source, record in zip(sources, records)]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="학습 데이터와 회귀 평가 시나리오 겹침 점검")
+    parser.add_argument("--dataset_path", default=str(DATASETS_DIR), help="학습에 사용할 JSON 파일 또는 디렉터리 (backend 기준)")
+    args = parser.parse_args(argv)
     prompts = eval_prompts()
-    records = training_records()
+    try:
+        records = training_records(args.dataset_path)
+    except (OSError, ValueError) as exc:
+        print(f"데이터셋 검사 실패: {exc}")
+        return 1
     problems = []
 
     norm_prompts = {normalize(p): p for p in prompts}
+    substring_prompts = [(p, normalize(p)) for p in prompts if len(p) >= MIN_SUBSTRING_LEN]
     for where, messages in records:
         joined = "\n".join(m["content"] for m in messages)
-        for m in messages:
-            hit = norm_prompts.get(normalize(m["content"]))
+        normalized_messages = [normalize(m["content"]) for m in messages]
+        for m, content in zip(messages, normalized_messages):
+            hit = norm_prompts.get(content)
             if hit:
                 problems.append(f"[exact] {where} {m['role']}: {hit!r}")
-        for p in prompts:
-            if len(p) >= MIN_SUBSTRING_LEN and any(
-                p in m["content"] and normalize(m["content"]) != normalize(p) for m in messages
+        for p, normalized_prompt in substring_prompts:
+            if normalized_prompt and any(
+                normalized_prompt in content and content != normalized_prompt for content in normalized_messages
             ):
                 problems.append(f"[substring] {where}: {p!r}")
         for label, pattern in ENTITY_PATTERNS.items():
