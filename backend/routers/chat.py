@@ -51,7 +51,7 @@ T = TypeVar("T")
 
 TTS_WS_CHUNK_BYTES = 48 * 1024
 MAX_PENDING_WS_REQUESTS = 32
-PARENTHETICAL_RE = re.compile(r"\(([^()]{1,120})\)")
+PARENTHETICAL_RE = re.compile(r"\(([^()]+)\)")
 STAGE_DIRECTION_RE = re.compile(
     r"끄덕|갸웃|박수를 치|안아준|안아주|미소를 짓|웃음|웃으며|"
     r"고개를 숙|시선을 피|손을 흔|팔을 벌|주먹을 쥐|얼굴이 빨개|화면 구석으로 이동|커서를 톡"

@@ -220,6 +220,13 @@ class ReactionServiceTest(unittest.TestCase):
         self.assertEqual(chat._spoken_text(long_only), "")
         self.assertEqual(chat._spoken_text("(꽉 안아준다) …두 번도 세 번도."), "…두 번도 세 번도.")
 
+    def test_stage_direction_longer_than_120_chars_is_not_spoken(self):
+        direction = "(" + "천천히 다가가서 " * 13 + "마스터를 꼭 안아준다.)"
+        self.assertGreater(len(direction) - 2, 120)
+        self.assertEqual(chat._spoken_text(f"{direction} 괜찮아."), "괜찮아.")
+        note = "(" + "아침과 저녁 " * 20 + ")"
+        self.assertEqual(chat._spoken_text(f"약은 {note} 먹어."), f"약은 {note} 먹어.")
+
     def test_tagger_failure_falls_back(self):
         svc = service(FakeTagger(error=TaggerServiceError("timeout")), FakeExpression(expression(None, "sad")))
         reaction = svc.react("", "흥", "(상황)")
