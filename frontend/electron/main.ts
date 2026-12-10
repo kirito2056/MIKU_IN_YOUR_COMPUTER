@@ -8,6 +8,7 @@ const isDev =
   process.env.NODE_ENV === 'development' ||
   process.argv.includes('--miku-dev');
 const DEV_SERVER_URL = 'http://localhost:5173';
+const LOAD_RETRY_MS = 1000;
 const APP_SCHEME = 'app';
 const APP_HOST = 'miku';
 const APP_INDEX_URL = `${APP_SCHEME}://${APP_HOST}/index.html`;
@@ -16,6 +17,8 @@ const CLICK_THROUGH_CHANNEL = 'miku:set-click-through';
 const PERCH_TARGET_CHANNEL = 'miku:perch-target';
 const PERCH_FEET_CHANNEL = 'miku:perch-feet';
 const PERCH_POLL_MS = 150;
+const PERCH_ANCHOR = 0.8;
+const PERCH_EDGE_MARGIN = 60;
 const COVER_STRIP_DIP = 12;
 const COVER_RATIO = 0.5;
 const COVER_DEBOUNCE_MS = 300;
@@ -23,7 +26,7 @@ const DROP_HOLD_MS = 1000;
 
 type PerchBlock = 'minimized' | 'maximized' | 'covered';
 type PerchTarget = { id: string; left: number; top: number; right: number; blocked?: PerchBlock };
-type PerchFeet = { id: string; from: number; to: number };
+type PerchFeet = { id: string; halfWidth: number };
 let currentPerchTarget: PerchTarget | null = null;
 let perchFeet: PerchFeet | null = null;
 
@@ -69,13 +72,8 @@ function registerAppProtocol() {
 }
 
 function createWindow() {
-  const { width, height } = screen.getPrimaryDisplay().workAreaSize;
-
   const win = new BrowserWindow({
-    width: width,
-    height: height,
-    x: 0,
-    y: 0,
+    ...screen.getPrimaryDisplay().workArea,
     transparent: true,
     frame: false,
     alwaysOnTop: true,
@@ -90,7 +88,9 @@ function createWindow() {
     },
   });
   mainWindow = win;
+  let loadRetry: ReturnType<typeof setTimeout> | undefined;
   win.on('closed', () => {
+    clearTimeout(loadRetry);
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -102,6 +102,9 @@ function createWindow() {
   win.on('show', keepOnTop);
 
   win.setIgnoreMouseEvents(true, { forward: true });
+  win.webContents.on('render-process-gone', () => {
+    if (!win.isDestroyed()) win.setIgnoreMouseEvents(true, { forward: true });
+  });
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event, url) => {
@@ -112,7 +115,12 @@ function createWindow() {
     console.log('[Renderer]', details.message);
   });
 
-  win.loadURL(isDev ? DEV_SERVER_URL : APP_INDEX_URL);
+  const loadPage = () => {
+    win.loadURL(isDev ? DEV_SERVER_URL : APP_INDEX_URL).catch(() => {
+      if (!win.isDestroyed()) loadRetry = setTimeout(loadPage, LOAD_RETRY_MS);
+    });
+  };
+  loadPage();
   watchPerchTarget(win);
 }
 
@@ -129,7 +137,8 @@ function watchPerchTarget(win: BrowserWindow) {
   if (process.platform !== 'win32') return;
   const { coveredRatio, getForegroundWindowRect, isWindowShown } =
     require('./foregroundWindow') as typeof import('./foregroundWindow');
-  const ownHwnd = win.getNativeWindowHandle().readBigUInt64LE(0);
+  const handle = win.getNativeWindowHandle();
+  const ownHwnd = handle.length === 4 ? BigInt(handle.readUInt32LE(0)) : handle.readBigUInt64LE(0);
   let last = '';
   let standing: PerchTarget | null = null;
   let hold: { target: PerchTarget; until: number } | null = null;
@@ -143,11 +152,13 @@ function watchPerchTarget(win: BrowserWindow) {
     win.webContents.send(PERCH_TARGET_CHANNEL, target);
   };
 
-  const isCovered = (found: WindowRect, scale: number, now: number) => {
+  const isCovered = (found: WindowRect, inset: number, span: number, scale: number, now: number) => {
     const feet = perchFeet?.id === found.id ? perchFeet : null;
+    const anchor = Math.max(span * PERCH_ANCHOR, PERCH_EDGE_MARGIN);
+    const center = inset + Math.min(anchor, span - PERCH_EDGE_MARGIN);
     const strip = feet && {
-      left: found.left + Math.round(feet.from * scale),
-      right: found.left + Math.round(feet.to * scale),
+      left: found.left + Math.round((center - feet.halfWidth) * scale),
+      right: found.left + Math.round((center + feet.halfWidth) * scale),
       top: found.top,
       bottom: found.top + Math.round(COVER_STRIP_DIP * scale),
     };
@@ -161,15 +172,19 @@ function watchPerchTarget(win: BrowserWindow) {
 
   const timer = setInterval(() => {
     if (win.isDestroyed()) return;
-    const now = Date.now();
+    const now = performance.now();
     if (hold && now < hold.until) return;
     hold = null;
     const found = getForegroundWindowRect(ownHwnd);
-    if (found === 'self') return;
-    if (standing && found?.id !== standing.id && !isWindowShown(standing.id)) {
+    if (standing && (found === 'self' || found?.id !== standing.id) && !isWindowShown(standing.id)) {
+      coveredSince = null;
       hold = { target: { ...standing, blocked: 'minimized' }, until: now + DROP_HOLD_MS };
       standing = null;
       send(hold.target);
+      return;
+    }
+    if (found === 'self') {
+      coveredSince = null;
       return;
     }
     let target: PerchTarget | null = null;
@@ -183,15 +198,19 @@ function watchPerchTarget(win: BrowserWindow) {
       const display = screen.getDisplayMatching(dip);
       moveToDisplay(win, display);
       const bounds = win.getBounds();
-      const left = dip.x - bounds.x;
+      const windowLeft = dip.x - bounds.x;
+      const left = Math.max(0, windowLeft);
       const top = dip.y - bounds.y;
-      const right = left + dip.width;
-      if (right > 0 && left < bounds.width && top >= 0 && top < bounds.height) {
+      const right = Math.min(bounds.width, windowLeft + dip.width);
+      if (right > left && top < bounds.height) {
         target = { id: found.id, left: Math.round(left), top: Math.round(top), right: Math.round(right) };
         if (found.maximized) target.blocked = 'maximized';
-        else if (isCovered(found, display.scaleFactor, now)) target.blocked = 'covered';
+        else if (isCovered(found, left - windowLeft, target.right - target.left, display.scaleFactor, now)) {
+          target.blocked = 'covered';
+        }
       }
     }
+    if (!target || target.blocked === 'maximized') coveredSince = null;
     standing = target && !target.blocked ? target : null;
     send(target);
   }, PERCH_POLL_MS);
@@ -205,7 +224,7 @@ ipcMain.on(PERCH_FEET_CHANNEL, (_event, feet: unknown) => {
   const { id, from, to } = feet as Record<string, unknown>;
   if (typeof id !== 'string' || typeof from !== 'number' || typeof to !== 'number') return;
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return;
-  perchFeet = { id, from, to };
+  perchFeet = { id, halfWidth: (to - from) / 2 };
 });
 
 ipcMain.on(CLICK_THROUGH_CHANNEL, (event, ignore: unknown) => {
