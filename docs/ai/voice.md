@@ -26,7 +26,7 @@
 
 ### 4.1 TTS 스트리밍 테스트
 
-백엔드는 참조 음원과 전사문을 `TTS_REF_WAV_PATH`와 `TTS_PROMPT_TEXT`에서 읽고, 빠진 값은 `voice/datasets/asr/sliced.list`에서 찾는다. 목록을 읽거나 UTF-8로 해석하는 데 실패하면 경고를 남긴다. 사용할 참조 음원이 없으면 TTS 상태는 `configured: false`가 되고 텍스트 채팅은 계속 사용할 수 있다.
+백엔드는 참조 음원과 전사문을 `TTS_REF_WAV_PATH`와 `TTS_PROMPT_TEXT`에서 한 쌍으로 읽는다. 하나만 지정하면 다른 출처의 값과 섞지 않는다. 둘 다 비어 있으면 `voice/datasets/asr/sliced.list`에서 파일이 있고 전사문이 비어 있지 않은 첫 행을 그 행의 언어로 쓴다(`TTS_PROMPT_LANGUAGE`를 지정하면 그 값이 우선). 이렇게 정한 기본 음원이 없으면 `backend/config/emotions.json`의 첫 유효 감정 음원을 쓴다. 목록을 읽거나 UTF-8로 해석하는 데 실패하면 경고를 남긴다. 사용할 참조 음원이 없으면 TTS 상태는 `configured: false`가 되고 텍스트 채팅은 계속 사용할 수 있다.
 
 **1. API 서버 실행**
 ```powershell

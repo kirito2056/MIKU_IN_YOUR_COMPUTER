@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from services import tts_service
-from services.tts_service import TTSService
+from services import expression_service, tts_service
+from services.tts_service import TTSService, VoiceRef
 
 
 class DefaultRefTest(unittest.TestCase):
@@ -15,6 +15,7 @@ class DefaultRefTest(unittest.TestCase):
         self.sliced_list = self.folder / "sliced.list"
         patches = [
             mock.patch.object(tts_service, "SLICED_LIST", self.sliced_list),
+            mock.patch.object(expression_service, "load_emotions", return_value=({}, {})),
             mock.patch("builtins.print"),
         ]
         for p in patches:
@@ -25,7 +26,8 @@ class DefaultRefTest(unittest.TestCase):
         self.assertEqual(tts_service.get_default_ref(), (None, None))
         service = TTSService()
         self.assertFalse(service.is_configured())
-        self.assertEqual(service.health_status()["configured"], False)
+        with mock.patch.object(service, "check_api_reachable", return_value=False):
+            self.assertEqual(service.health_status()["configured"], False)
 
     def test_reads_first_existing_reference(self):
         wav = self.folder / "ref.wav"
@@ -48,7 +50,7 @@ class DefaultRefTest(unittest.TestCase):
     def test_health_uses_one_reference_snapshot_when_list_disappears(self):
         service = TTSService()
         with mock.patch.object(
-            tts_service, "get_default_ref", side_effect=[("ref.wav", "こんにちは"), (None, None)]
+            tts_service, "_read_manifest_ref", side_effect=[VoiceRef("ref.wav", "こんにちは", "ja"), None]
         ):
             with mock.patch.object(service, "check_api_reachable", return_value=False):
                 status = service.health_status()
