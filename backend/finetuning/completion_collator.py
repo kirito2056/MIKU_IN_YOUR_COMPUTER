@@ -133,4 +133,12 @@ class DataCollatorForCompletionOnlyLM(DataCollatorForLanguageModeling):
                 if len(response_token_ids_idxs) < len(human_token_ids_idxs):
                     batch["labels"][i, human_token_ids_idxs[-1] :] = self.ignore_index
 
+        labels = batch["labels"]
+        if not ((labels >= 0) & (labels != self.ignore_index)).any():
+            raise ValueError(
+                "This batch contains no trainable response tokens. "
+                "Check that the response and instruction templates match the tokenizer's "
+                "chat template and that max_seq_length preserves response tokens."
+            )
+
         return batch

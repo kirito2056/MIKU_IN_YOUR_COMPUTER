@@ -148,7 +148,7 @@ RECORDS = [
 ]
 
 
-def build_record(spec: dict, index: int) -> dict:
+def build_records(spec: dict, index: int) -> list:
     today = TODAY - timedelta(days=index * 17)
     facts = [
         {"content": content, "heard_day": today - timedelta(days=days)} for content, days in spec["facts"]
@@ -156,16 +156,24 @@ def build_record(spec: dict, index: int) -> dict:
     episodes = [
         {"text": text, "day": today - timedelta(days=days)} for text, days in spec.get("episodes", [])
     ]
-    first_user = spec["turns"][0][0]
-    messages = [{"role": "system", "content": render_system_prompt(today, first_user, facts, episodes)}]
+    records = []
+    messages = []
     for user, assistant in spec["turns"]:
+        current_system = render_system_prompt(today, user, facts, episodes)
+        if not messages or messages[0]["content"] != current_system:
+            messages = [{"role": "system", "content": current_system}] + messages[1:]
+            records.append({"messages": messages})
         messages.append({"role": "user", "content": user})
         messages.append({"role": "assistant", "content": assistant})
-    return {"messages": messages}
+    return records
 
 
 def main() -> None:
-    records = [build_record(spec, i) for i, spec in enumerate(RECORDS)]
+    records = [
+        record
+        for i, spec in enumerate(RECORDS)
+        for record in build_records(spec, i)
+    ]
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"{len(records)} records -> {OUT_PATH}")

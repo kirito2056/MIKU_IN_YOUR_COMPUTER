@@ -1,15 +1,23 @@
 import json
 import argparse
+import os
+import shlex
+import shutil
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
-def load_chat_json(path: Path) -> list:
+def load_json_array(path: Path) -> list:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, list):
         raise ValueError(f"{path}: 루트는 배열이어야 합니다.")
+    return data
+
+
+def load_chat_json(path: Path) -> list:
     out = []
-    for i, item in enumerate(data):
+    for i, item in enumerate(load_json_array(path)):
         if isinstance(item, dict) and "messages" in item:
             out.append(item)
         else:
@@ -28,6 +36,20 @@ def load_base(base: Path) -> list:
             merged.extend(load_chat_json(fp))
         return merged
     raise FileNotFoundError(f"기준 경로 없음: {base}")
+
+
+def replace_shard(path: Path, records: list) -> None:
+    path = path.resolve(strict=True)
+    temp = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    try:
+        with temp:
+            json.dump(records, temp, ensure_ascii=False, indent=2)
+            temp.flush()
+            os.fsync(temp.fileno())
+        shutil.copymode(path, temp.name)
+        os.replace(temp.name, path)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
 
 
 def main():
@@ -63,6 +85,11 @@ def main():
     )
     args = parser.parse_args()
 
+    for p in args.custom:
+        if not p.is_file():
+            print(f"[오류] 추가 파일 없음: {p}")
+            return 1
+
     if args.into is not None:
         if args.base is not None or args.out is not None:
             print("[오류] --into 는 --base / --out 과 함께 쓰지 마세요.")
@@ -70,16 +97,14 @@ def main():
         if not args.into.exists():
             print(f"[오류] --into 파일 없음: {args.into}")
             return 1
-        merged = load_chat_json(args.into)
+        merged = load_json_array(args.into)
+        original_size = len(merged)
         for p in args.custom:
-            if not p.exists():
-                print(f"[경고] 파일 없음: {p}")
-                continue
             added = load_chat_json(p)
             merged.extend(added)
             print(f"[추가] {p.name}: +{len(added)}개")
-        with open(args.into, "w", encoding="utf-8") as f:
-            json.dump(merged, f, ensure_ascii=False, indent=2)
+        if len(merged) != original_size:
+            replace_shard(args.into, merged)
         print(f"[OK] 갱신: {args.into} (총 {len(merged)}개)")
         return 0
 
@@ -92,9 +117,6 @@ def main():
     print(f"[기준] {base}: {len(merged)}개")
 
     for p in args.custom:
-        if not p.exists():
-            print(f"[경고] 파일 없음, 건너뜀: {p}")
-            continue
         added = load_chat_json(p)
         merged.extend(added)
         print(f"[추가] {p.name}: {len(added)}개")
@@ -108,7 +130,7 @@ def main():
     with open(out, "w", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, indent=2)
     print(f"[OK] 병합 완료: {out} (총 {len(merged)}개)")
-    print("  단일 파일로 학습: python finetuning/train_lora_gemma4.py --dataset_path finetuning/datasets/miku_merged_chat.json")
+    print(f"  단일 파일로 학습: python finetuning/train_lora_gemma4.py --dataset_path {shlex.quote(str(out.resolve()))}")
     return 0
 
 
