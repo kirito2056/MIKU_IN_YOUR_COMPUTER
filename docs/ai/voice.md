@@ -35,7 +35,7 @@ backend\models\GPT-SoVITS-v3\venv\Scripts\python.exe backend\scripts\sovits_v3_a
 # 옵션: -s <SoVITS 가중치> -g <GPT 가중치> -p 9880 --sample-steps 32
 ```
 
-`backend/scripts/sovits_v3_api.py`는 `inference_webui`의 v3 추론을 감싸고 `api.py`와 같은 쿼리(`text`, `text_language`, `refer_wav_path`, `prompt_text`, `prompt_language`)를 받아 OGG를 돌려준다. 그래서 `tts_service.py`는 바꿀 필요가 없다. 파라미터 없는 `GET /`은 400이라 백엔드 health 체크에서 "연결됨"으로 잡힌다.
+`backend/scripts/sovits_v3_api.py`는 `inference_webui`의 v3 추론을 감싸고 `api.py`와 같은 필드(`text`, `text_language`, `refer_wav_path`, `prompt_text`, `prompt_language`)를 받아 OGG를 돌려준다. 백엔드(`tts_service.py`)는 대사와 참조 음원 경로가 서버 접근 로그에 남지 않도록 이 값을 `POST /`의 JSON 본문으로 보낸다. 같은 필드를 쿼리로 받는 `GET /`도 남아 있다. 파라미터 없는 `GET /`은 400이라 백엔드 health 체크에서 "연결됨"으로 잡힌다.
 
 `api.py`와 `run_tts_api.bat`을 쓰지 않는 이유:
 - `api.py`는 v1/v2 가중치만 읽는다. `MIKU_e3_s117_l32.pth`는 v3 LoRA 형식(헤더 `03`)이라 로드에 조용히 실패하고, 합성 요청 때 `KeyError: 'default'`가 난다.

@@ -45,11 +45,20 @@ import soundfile as sf
 import uvicorn
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 
 import inference_webui as webui
 
 app = FastAPI()
 infer_lock = asyncio.Lock()
+
+
+class TTSBody(BaseModel):
+    text: Optional[str] = None
+    text_language: str = "ja"
+    refer_wav_path: Optional[str] = None
+    prompt_text: Optional[str] = None
+    prompt_language: str = "ja"
 
 
 def language_label(code: str) -> Optional[str]:
@@ -133,6 +142,18 @@ async def tts(
         if owns_lock:
             infer_lock.release()
     return Response(content=data, media_type="audio/ogg")
+
+
+@app.post("/")
+async def tts_post(request: Request, body: TTSBody):
+    return await tts(
+        request,
+        text=body.text,
+        text_language=body.text_language,
+        refer_wav_path=body.refer_wav_path,
+        prompt_text=body.prompt_text,
+        prompt_language=body.prompt_language,
+    )
 
 
 if __name__ == "__main__":

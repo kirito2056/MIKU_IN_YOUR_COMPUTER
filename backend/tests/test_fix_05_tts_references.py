@@ -1,5 +1,3 @@
-from urllib.parse import parse_qs, urlsplit
-
 import pytest
 
 from services import expression_service, tts_service
@@ -56,24 +54,24 @@ def test_manifest_skips_directory_empty_text_and_malformed_rows(refs):
 
 
 def test_manifest_reference_preserves_language(refs):
-    params = parse_qs(urlsplit(TTSService().build_request_url("안녕")).query)
-    assert params["prompt_language"] == ["ko"]
-    assert params["prompt_text"] == ["기본 대사"]
+    params = TTSService().build_request_payload("안녕")
+    assert params["prompt_language"] == "ko"
+    assert params["prompt_text"] == "기본 대사"
 
 
 def test_environment_prompt_language_overrides_manifest(refs, monkeypatch):
     monkeypatch.delenv("TTS_REF_WAV_PATH", raising=False)
     monkeypatch.delenv("TTS_PROMPT_TEXT", raising=False)
     monkeypatch.setenv("TTS_PROMPT_LANGUAGE", "en")
-    params = parse_qs(urlsplit(TTSService.from_env().build_request_url("hello")).query)
-    assert params["prompt_language"] == ["en"]
+    params = TTSService.from_env().build_request_payload("hello")
+    assert params["prompt_language"] == "en"
 
 
 def test_unset_environment_uses_manifest_language(refs, monkeypatch):
     for name in ("TTS_REF_WAV_PATH", "TTS_PROMPT_TEXT", "TTS_PROMPT_LANGUAGE"):
         monkeypatch.delenv(name, raising=False)
-    params = parse_qs(urlsplit(TTSService.from_env().build_request_url("안녕")).query)
-    assert params["prompt_language"] == ["ko"]
+    params = TTSService.from_env().build_request_payload("안녕")
+    assert params["prompt_language"] == "ko"
 
 
 def test_emotion_only_reference_allows_configuration_and_selection(refs, monkeypatch):
@@ -87,10 +85,10 @@ def test_emotion_only_reference_allows_configuration_and_selection(refs, monkeyp
     assert service.is_configured() is True
     assert service.health_status()["ready"] is True
     assert service.resolve_ref() == (gentle.wav_path, gentle.prompt_text)
-    params = parse_qs(urlsplit(service.build_request_url("안녕", sad)).query)
-    assert params["refer_wav_path"] == [sad.wav_path]
-    assert params["prompt_text"] == [sad.prompt_text]
-    assert params["prompt_language"] == [sad.prompt_language]
+    params = service.build_request_payload("안녕", sad)
+    assert params["refer_wav_path"] == sad.wav_path
+    assert params["prompt_text"] == sad.prompt_text
+    assert params["prompt_language"] == sad.prompt_language
 
 
 @pytest.mark.parametrize("path,text", [("missing.wav", "대사"), (".", "대사"), ("custom.wav", " ")])

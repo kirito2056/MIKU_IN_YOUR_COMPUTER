@@ -1,4 +1,5 @@
 import io
+import json
 import urllib.error
 from http.client import HTTPResponse
 from unittest.mock import MagicMock
@@ -49,6 +50,29 @@ def test_complete_audio_with_small_reads(service, monkeypatch, content_length):
     monkeypatch.setattr(tts_service.urllib.request, "urlopen", lambda *a, **k: response)
 
     assert b"".join(service.synthesize_stream("hello")) == body
+
+
+def test_dialogue_and_reference_path_are_sent_in_post_body(service, monkeypatch):
+    requests = []
+
+    def urlopen(request, **kwargs):
+        requests.append(request)
+        return audio_response(b"OggS", 4)
+
+    monkeypatch.setattr(tts_service.urllib.request, "urlopen", urlopen)
+
+    assert service.synthesize("비밀 대화") == b"OggS"
+    request = requests[0]
+    assert request.get_method() == "POST"
+    assert request.full_url == service.base_url + "/"
+    assert request.get_header("Content-type") == "application/json"
+    assert json.loads(request.data.decode("utf-8")) == {
+        "text": "비밀 대화",
+        "text_language": service.text_language,
+        "refer_wav_path": service.ref_wav_path,
+        "prompt_text": "reference transcript",
+        "prompt_language": "ja",
+    }
 
 
 @pytest.mark.parametrize("timeout", ["", "invalid", "nan", "inf", "-1", "0"])

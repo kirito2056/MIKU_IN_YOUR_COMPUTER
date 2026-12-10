@@ -1,7 +1,6 @@
 import importlib.util
 import sys
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -27,20 +26,18 @@ def test_environment_configuration_and_japanese_default(stream_script, monkeypat
     requests = []
 
     def synthesize(service, text):
-        requests.append(service.build_request_url(text))
+        requests.append((service.base_url, service.build_request_payload(text)))
         yield b"audio"
 
     monkeypatch.setattr(stream_script.TTSService, "synthesize_stream", synthesize)
     output = tmp_path / "speech.wav"
     monkeypatch.setattr(sys, "argv", ["test_tts_stream.py", "--output", str(output)])
     assert stream_script.main() == 0
-    url = urlsplit(requests[0])
-    assert url.netloc == "example.invalid"
-    assert url.path == "/tts/"
-    params = parse_qs(url.query)
-    assert params["refer_wav_path"] == [str(tmp_path / "reference.wav")]
-    assert params["prompt_text"] == ["reference speech"]
-    assert params["text_language"] == ["ja"]
+    base_url, params = requests[0]
+    assert base_url == "http://example.invalid/tts"
+    assert params["refer_wav_path"] == str(tmp_path / "reference.wav")
+    assert params["prompt_text"] == "reference speech"
+    assert params["text_language"] == "ja"
     assert output.read_bytes() == b"audio"
 
 
@@ -80,7 +77,7 @@ def test_cli_language_and_reference_overrides(stream_script, monkeypatch, tmp_pa
     requests = []
 
     def synthesize(service, text):
-        requests.append(service.build_request_url(text))
+        requests.append((service.base_url, service.build_request_payload(text)))
         yield b"audio"
 
     monkeypatch.setattr(stream_script.TTSService, "synthesize_stream", synthesize)
@@ -93,12 +90,11 @@ def test_cli_language_and_reference_overrides(stream_script, monkeypatch, tmp_pa
         "--output", str(tmp_path / "speech.wav"),
     ])
     assert stream_script.main() == 0
-    url = urlsplit(requests[0])
-    assert url.netloc == "cli.invalid"
-    params = parse_qs(url.query)
-    assert params["text_language"] == ["en"]
-    assert params["refer_wav_path"][0].endswith("/cli.wav")
-    assert params["prompt_text"] == ["cli prompt"]
+    base_url, params = requests[0]
+    assert base_url == "http://cli.invalid"
+    assert params["text_language"] == "en"
+    assert params["refer_wav_path"].endswith("/cli.wav")
+    assert params["prompt_text"] == "cli prompt"
 
 
 @pytest.mark.parametrize("chunks", [[], [b""]])

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -145,16 +145,15 @@ class TTSService:
     def is_configured(self) -> bool:
         return self._configured_ref() is not None
 
-    def build_request_url(self, text: str, ref: Optional[VoiceRef] = None) -> str:
+    def build_request_payload(self, text: str, ref: Optional[VoiceRef] = None) -> dict:
         ref = self._require_ref(ref)
-        params = {
+        return {
             "text": text,
             "text_language": self.text_language,
             "refer_wav_path": ref.wav_path,
             "prompt_text": ref.prompt_text,
             "prompt_language": ref.prompt_language,
         }
-        return f"{self.base_url}/?{urllib.parse.urlencode(params)}"
 
     def check_api_reachable(self) -> bool:
         try:
@@ -189,9 +188,14 @@ class TTSService:
         if not text:
             raise TTSServiceError("합성할 텍스트가 비어 있습니다.")
 
-        url = self.build_request_url(text, ref)
+        body = json.dumps(self.build_request_payload(text, ref), ensure_ascii=False).encode("utf-8")
         try:
-            req = urllib.request.Request(url)
+            req = urllib.request.Request(
+                self.base_url + "/",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 if resp.status != 200:
                     raise TTSServiceError(f"TTS API 오류 {resp.status}: {_error_body(resp)}")

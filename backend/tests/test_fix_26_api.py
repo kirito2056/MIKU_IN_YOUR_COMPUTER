@@ -149,3 +149,29 @@ def test_cancelled_active_request_holds_inference_slot_until_work_finishes(api, 
         assert inference.calls == ["active", "next"]
 
     asyncio.run(run())
+
+
+def test_post_body_is_synthesized_without_query_string(api, inference):
+    from fastapi.testclient import TestClient
+
+    with TestClient(api.app) as client:
+        response = client.post("/", json={
+            "text": "next",
+            "text_language": "ja",
+            "refer_wav_path": "reference.wav",
+            "prompt_text": "reference",
+            "prompt_language": "ja",
+        })
+    assert response.status_code == 200
+    assert response.content == b"ogg audio"
+    assert response.request.url.query == b""
+    assert inference.calls == ["next"]
+
+
+def test_post_body_without_text_is_rejected_before_inference(api, inference):
+    from fastapi.testclient import TestClient
+
+    with TestClient(api.app) as client:
+        response = client.post("/", json={"refer_wav_path": "reference.wav", "prompt_text": "reference"})
+    assert response.status_code == 400
+    assert inference.calls == []
