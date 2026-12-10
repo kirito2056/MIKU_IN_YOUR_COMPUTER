@@ -205,7 +205,7 @@ class TaggerService:
             raise TaggerServiceError("태깅 제한 시간은 유한한 양수여야 합니다")
         try:
             payload, timeout = self._fit_payload(user_message, reply, situation, timeout)
-        except (requests.RequestException, KeyError, ValueError) as e:
+        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as e:
             raise TaggerServiceError(f"태거 입력 길이 확인 실패: {e}") from e
         tag, _ = self._complete(payload, timeout)
         return tag
@@ -220,12 +220,16 @@ class TaggerService:
             r.raise_for_status()
             data = r.json()
             content = data["choices"][0]["message"]["content"]
-        except (requests.RequestException, KeyError, IndexError, ValueError) as e:
+            if not isinstance(content, str):
+                raise TypeError(f"응답 본문이 문자열이 아닙니다: {content!r}")
+        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as e:
             raise TaggerServiceError(f"태깅 요청 실패: {e}") from e
         tag = parse_tag(content)
         if tag is None:
             raise TaggerServiceError(f"태그 형식 오류: {content!r}")
-        return tag, (data.get("usage") or {}).get("prompt_tokens")
+        usage = data.get("usage")
+        prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+        return tag, prompt_tokens if isinstance(prompt_tokens, int) else None
 
     def warm_up(self) -> None:
         try:

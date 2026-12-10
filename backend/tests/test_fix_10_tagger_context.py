@@ -111,3 +111,38 @@ def test_automatic_context_uses_server_limit(tagger_http):
     payload = tagger_http["completions"][-1]
     assert tagger_http["token_count"](payload["messages"]) + TAG_MAX_TOKENS <= 256
     assert any(call.args[0].endswith("/props") for call in tagger_http["get"].call_args_list)
+
+
+@pytest.mark.parametrize("body", [
+    {"choices": None},
+    {"choices": [None]},
+    {"choices": [{"message": None}]},
+    {"choices": [{"message": {"content": None}}]},
+    ["not", "an", "object"],
+    None,
+])
+def test_malformed_completion_body_is_tagger_error(tagger_http, body):
+    service = TaggerService(load_tagger_config({}))
+    response = mock.Mock(status_code=200)
+    response.json.return_value = body
+    tagger_http["post"].side_effect = None
+    tagger_http["post"].return_value = response
+
+    with pytest.raises(TaggerServiceError):
+        service.tag("안녕", "안녕!")
+
+
+def test_malformed_usage_keeps_prompt_estimate(tagger_http):
+    service = TaggerService(load_tagger_config({}))
+    estimate = service._prompt_tokens
+    response = mock.Mock(status_code=200)
+    response.json.return_value = {
+        "choices": [{"message": {"content": "[행동=없음 감정=평소]"}}],
+        "usage": {"prompt_tokens": "many"},
+    }
+    tagger_http["post"].side_effect = None
+    tagger_http["post"].return_value = response
+
+    service.warm_up()
+
+    assert service._prompt_tokens == estimate
