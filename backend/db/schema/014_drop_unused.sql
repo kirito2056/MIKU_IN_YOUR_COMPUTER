@@ -5,7 +5,7 @@ DECLARE
     t TEXT;
     found_rows BOOLEAN;
 BEGIN
-    SELECT id INTO dev_id FROM users WHERE device_id = 'dev-local';
+    SELECT id INTO dev_id FROM users WHERE device_id = 'dev-local' FOR UPDATE;
     IF dev_id IS NULL THEN
         RETURN;
     END IF;
@@ -25,6 +25,7 @@ BEGIN
         END IF;
     END LOOP;
     IF NOT dev_has_data AND to_regclass('public.growth_stats') IS NOT NULL THEN
+        PERFORM 1 FROM growth_stats WHERE user_id = dev_id FOR UPDATE;
         SELECT EXISTS (
             SELECT 1 FROM growth_stats
             WHERE user_id = dev_id
@@ -51,6 +52,7 @@ BEGIN
         IF to_regclass('public.' || t) IS NULL THEN
             CONTINUE;
         END IF;
+        EXECUTE format('LOCK TABLE public.%I IN ACCESS EXCLUSIVE MODE', t);
         EXECUTE format('SELECT EXISTS (SELECT 1 FROM public.%I)', t) INTO has_rows;
         IF has_rows THEN
             RAISE WARNING '% 테이블에 데이터가 있어 삭제하지 않음', t;

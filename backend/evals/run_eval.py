@@ -320,7 +320,15 @@ def regrade(path: Path) -> dict:
                 continue
             result = run[name]
             asked = {t["user"]: t["miku"] for t in result["turns"]}
-            checks = [check_reply(asked[c["ask"]], c, teach) for c in cases if c["ask"] in asked]
+            checks = [
+                check_reply(asked[c["ask"]], c, teach)
+                if c["ask"] in asked
+                else {"ask": c["ask"], "miku": None, "passed": False, "rejected_hits": [], "missing": True}
+                for c in cases
+            ]
+            missing = [c["ask"] for c in checks if c.get("missing")]
+            if missing:
+                print(f"⚠️ {name}: 리포트에 없는 질문 {len(missing)}개는 FAIL로 처리: {missing}")
             metrics = result["metrics"]
             metrics["checks"] = checks
             metrics["fabricated_replies"] = fabricated_count(checks)
@@ -361,7 +369,7 @@ def main() -> int:
         print(f"saved: {out}")
         for name, s in report["summary"].items():
             print(f"{name}: {json.dumps(s, ensure_ascii=False)}")
-        return 0
+        return 0 if all(r["passed"] for run in report["runs"] for r in run.values()) else 1
 
     llm = get_llamacpp_service()
     model = llm.gguf_path.name

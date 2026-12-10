@@ -93,6 +93,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="MIKU DB schema apply")
     parser.add_argument("--dry-run", action="store_true", help="적용 대상만 출력")
     parser.add_argument("--force", action="store_true", help="이미 적용된 파일도 재실행")
+    parser.add_argument("--expected-system-identifier", help="스키마 적용 전 확인할 PostgreSQL 인스턴스 식별자")
     parser.add_argument(
         "--accept-changed",
         action="store_true",
@@ -106,11 +107,26 @@ def main() -> int:
         return 1
 
     dsn = get_dsn()
-    print(f"📦 DB: {dsn.split('@')[-1] if '@' in dsn else dsn}")
+    try:
+        target = psycopg2.extensions.parse_dsn(dsn)
+    except psycopg2.Error:
+        print("❌ DATABASE_URL 형식이 올바르지 않습니다")
+        return 1
+    print(
+        f"📦 DB: {target.get('host', 'local socket')}:"
+        f"{target.get('port', '5432')}/{target.get('dbname', '')}"
+    )
     print(f"   SQL 파일 {len(files)}개")
 
     conn = psycopg2.connect(dsn)
     try:
+        if args.expected_system_identifier:
+            with conn.cursor() as cur:
+                cur.execute("SELECT current_database(), system_identifier FROM pg_control_system()")
+                database, identifier = cur.fetchone()
+            if database != "miku" or str(identifier) != args.expected_system_identifier:
+                print("❌ 마이그레이션 대상과 로컬 PostgreSQL 인스턴스가 일치하지 않습니다")
+                return 1
         if args.dry_run:
             with conn.cursor() as cur:
                 cur.execute("SELECT to_regclass('public.schema_migrations') IS NOT NULL")

@@ -18,6 +18,7 @@ def load_model_and_tokenizer(
     base_model_name: str,
     lora_path,
     use_4bit: bool = True,
+    trust_remote_code: bool = False,
 ):
     import torch
     from peft import PeftModel
@@ -45,7 +46,7 @@ def load_model_and_tokenizer(
         print(f"   ✅ GPU VRAM: {gpu_vram_gb:.1f}GB")
 
     try:
-        load_kwargs = {"trust_remote_code": True}
+        load_kwargs = {"trust_remote_code": trust_remote_code}
         if has_gpu:
             load_kwargs["dtype"] = torch.float16
             load_kwargs["device_map"] = "auto"
@@ -74,7 +75,7 @@ def load_model_and_tokenizer(
                     llm_int8_enable_fp32_cpu_offload=True,
                 ),
                 "device_map": {"": 0},
-                "trust_remote_code": True,
+                "trust_remote_code": trust_remote_code,
                 "attn_implementation": "eager",
             }
             base_model = AutoModelForMultimodalLM.from_pretrained(model_path, **retry_kw)
@@ -92,7 +93,7 @@ def load_model_and_tokenizer(
         else:
             raise
 
-    processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
+    processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=trust_remote_code)
     tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -253,6 +254,11 @@ def main():
         dest="use_4bit",
         help="4-bit 양자화 비활성화 (CPU 모드에서 유용)",
     )
+    parser.add_argument(
+        "--trust_remote_code",
+        action="store_true",
+        help="모델 폴더에 든 사용자 정의 Python 코드 실행을 허용한다. 출처를 믿는 모델에만 쓸 것.",
+    )
     args = parser.parse_args()
 
     lora_path = None
@@ -270,6 +276,7 @@ def main():
         args.base_model,
         lora_path,
         use_4bit=args.use_4bit,
+        trust_remote_code=args.trust_remote_code,
     )
 
     print("\n✅ 모델 로딩 완료!\n")

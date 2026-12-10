@@ -52,4 +52,5 @@ $env:LLAMA_GGUF_PATH="models/miku_gemma4_v5_Q4_K_M.gguf"; python evals/run_eval.
 ## 판정 방식의 한계
 - 판정기 없이 돌리면 키워드 기반이라 틀린 정황을 덧붙여도 PASS — 리포트 JSON의 대화 로그를 사람이 확인
 - 판정기를 켜면 `recall_passed`·pass_rate에 정황 FAIL까지 들어가 이전(판정기 없는) 기록보다 낮게 나옴 → 예전 리포트와 비교할 땐 `--regrade <리포트> --judge-url`로 다시 채점해서 같은 기준으로 본다. 결과는 입력 파일을 덮어쓰지 않고 옆에 `<이름>_regraded.json`으로 저장된다 (`--out`으로 경로 지정)
+- `--regrade`도 종료 코드 0 = 리포트의 모든 회차 PASS. 지금 시나리오의 회상 문항이 리포트에 없으면(문항을 바꾼 뒤 예전 리포트를 재채점) 그 문항은 `checks[].missing`으로 표시하고 FAIL로 센다 — 빼고 채점하면 0문항으로도 PASS가 되기 때문
 - 반대로 맞는 답을 키워드 목록 밖 표현으로 하면 FAIL ("못 들었어" 추가 전) — FAIL은 로그로 원인을 먼저 확인

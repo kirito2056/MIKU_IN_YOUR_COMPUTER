@@ -29,6 +29,8 @@ python finetuning/train_lora_gemma4.py
 - 모델 턴은 서빙(`enable_thinking=False`)과 같은 `<|turn>model\n<|channel>thought\n<channel|>` 접두로 렌더링하고,
   loss는 그 뒤 응답과 `<turn|>`에만 걸린다.
 - `max_seq_length`를 넘는 샘플이 하나라도 있으면 모델을 올리기 전에 개수·출처(`파일#인덱스`)를 출력하고 에러로 끝난다. 샘플을 쪼개거나 줄인 뒤 다시 실행한다.
+- 출력 경로를 자동 선택하면 학습마다 새 `miku_gemma4_v<N+1>` 폴더를 예약한다. 다른 학습이 먼저 만들었으면 다음 번호를 사용한다. 프로세스가 정상적인 종료 절차를 거칠 때 예약 폴더가 비어 있으면 지운다.
+- 학습·테스트·병합에서 모델의 사용자 정의 Python 코드를 허용하려면 `--trust_remote_code`를 명시한다. 기본값은 꺼짐이다.
 
 ### 3. 테스트
 

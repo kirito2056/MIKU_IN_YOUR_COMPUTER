@@ -54,7 +54,7 @@ python finetuning/train_lora_gemma4.py
 | :--- | :--- |
 | `--model_name` | `models/Gemma4_12B` (backend 기준) |
 | `--dataset_path` | `finetuning/datasets/miku_chat` (backend 기준) |
-| `--output_dir` | 비우면 `models/outputs/miku_gemma4_v<N+1>` 자동 증가 (지정 시 backend 기준) |
+| `--output_dir` | 생략하면 `models/outputs/miku_gemma4_v<N+1>` 폴더를 예약한다. 동시에 시작한 학습이 이미 예약한 번호는 건너뛴다. 정상적인 종료 절차에서 빈 예약 폴더를 지운다. 경로를 지정하면 backend 기준으로 해석한다 |
 | `--num_epochs` / `--batch_size` / `--grad_accum` | 2 / 1 / 8 |
 | `--learning_rate` | 2e-4 |
 | `--lora_r` / `--lora_alpha` | 32 / 64 |
@@ -63,6 +63,7 @@ python finetuning/train_lora_gemma4.py
 | `--seed` | 42 |
 | 4-bit | 기본 켜짐, 끄려면 `--no_4bit` |
 | `--max_vram_gb` | 14.0 (0이면 미적용) |
+| `--trust_remote_code` | 기본 꺼짐. 모델 폴더에 든 사용자 정의 Python 코드를 실행하게 하는 옵션이라, 출처를 믿는 모델에만 켠다. 공식 Gemma 4 체크포인트는 transformers 내장 클래스로 읽으므로 필요 없다 (`test_model.py`·`scripts/merge_lora.py`도 같은 옵션) |
 
 ### 3.2. GPU 메모리에 따른 설정
 

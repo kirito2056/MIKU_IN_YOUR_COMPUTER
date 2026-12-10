@@ -4,19 +4,24 @@
 
 파인튜닝 완료 후 구체적인 성능 수치를 결정하되, 기본적인 테스트 프레임워크는 미리 구축합니다.
 
-## 2. 엣지 케이스 자동화 테스트 (계획)
-
-> 아래 자동화 테스트는 미구현이다. 현재 모델·기억 검증은 회귀 평가 하네스(`backend/evals/run_eval.py`, `docs/ai/regression_eval.md`)로 한다.
+## 2. 자동화 테스트
 
 ### 단위 테스트 (`backend/tests/`)
-- 실행: `cd backend && python -m unittest discover -s tests` (venv에 pytest가 없어 표준 `unittest` 사용, LLM·DB·GPU 불필요)
+- `backend`에서 `python -m unittest discover -s tests`로 실행한다. pytest가 설치된 환경에서는 `python -m pytest tests -q -p no:cacheprovider`도 쓸 수 있다. 두 명령 모두 모델·DB·웹캠 없이 실행한다.
+- `requirements.txt`에 있는 `httpx`는 REST와 WebSocket을 프로세스 안에서 검사하는 FastAPI `TestClient`의 의존성이다.
 - `test_idle_service.py`: 유휴 선제 발화 판정 — 시간대(자정 넘김 포함)·하루 경계(05:00)·침묵·시간당/하루 상한·답 없는 발화·트리거별 하루 1회
 - `test_idle_ws.py`: 가짜 LLM으로 `/ws/chat` 선제 발화 메시지 순서, 디버그 엔드포인트 헤더 검사, 연결 종료 시 등록 해제
 - `test_proactive_memory.py`: 가짜 기억 서비스로 선제 발화의 L1·DB 기록 방식
+- `test_chat_memory_fallback.py`: 기억 준비 실패 시 기억 없이 답하는지, `POST /api/chat`의 Origin 검사
+- `test_memory_service.py`에서 임베딩 실패 시 양쪽 발화 원문을 저장하는지, 종료 대기 시간을 넘긴 저장 작업과 요약이 끝난 뒤 DB를 닫는지 검사한다.
+- `test_llamacpp_context.py`에서 대화 이력과 검색 기억의 축소, 선제 발화 상황의 보존, 출력 토큰 조정, 서버 컨텍스트 크기가 바뀐 이어지는 요청을 검사한다.
+- `test_vision_probe.py`에서 카메라 접근 인증과 검색 중 들어온 정지 요청의 처리 순서를 검사한다.
+- `test_tts_default_ref.py`: `sliced.list`를 못 읽어도 TTS만 꺼지는지
+- `test_eval_regrade.py`: `--regrade`의 빠진 문항 처리와 종료 코드
+- `test_train_output_dir.py`: 학습 출력 폴더 선점
+- `test_dev_db.py`: `scripts/dev_db.py`가 로컬 DB가 아닌 대상에는 스키마를 적용하지 않는지
 
-주요 엣지 케이스를 자동으로 테스트하여 시스템 안정성을 보장합니다.
-
-### 2.1. 테스트 시나리오
+### 2.1. 계획된 통합 테스트 시나리오
 
 #### A. LLM 추론 실패 시나리오
 -   **시나리오**: LLM 응답 타임아웃 (5초 초과)

@@ -68,6 +68,6 @@ SQL 마이그레이션: `backend/db/schema/001`~`014` (적용: `python backend/d
 | Knowledge Graph | `knowledge_facts` (subject·predicate·object·confidence, `is_active`로 교체 이력 유지) |
 
 ShortTermMemory(L1)는 DB가 아니라 프로세스 메모리(`Conversation`, 최근 10턴)에 있다.
-`growth_stats`, `short_term_turns`, `system_logs`, `usage_patterns`, `wallet_items`, `diary_entries`, `media_assets`는 미사용이라 `014_drop_unused.sql`에서 제거했다.
+`014_drop_unused.sql`은 `growth_stats`, `short_term_turns`, `system_logs`, `usage_patterns`, `wallet_items`, `diary_entries`, `media_assets`를 각각 잠근 뒤 비어 있는 테이블만 삭제한다.
 
 상세: [backend/db/README.md](../../backend/db/README.md)

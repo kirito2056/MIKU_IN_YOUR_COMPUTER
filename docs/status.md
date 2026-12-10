@@ -104,7 +104,7 @@
 
 ### 7. Vision / Hardware (The Eyes)
 - [x] **웹캠 비전 (Eye1)** (2026-07-20): `services/vision_service.py` — OpenCV 직접 캡처 + MediaPipe Tasks(CPU) FaceLandmarker(표정·머리 pitch)/GestureRecognizer/PoseLandmarker(자세) + 조도·모션·얼굴 등장/이탈 이벤트 → `docs/ai/vision.md` §3.4
-    - API: `POST /api/vision/start|stop|cameras`(`X-Miku-Client: 1` 필요), `GET /api/vision/preview(MJPEG)|state`, 모니터 페이지 `GET /vision`. `VISION_AUTOSTART`·`VISION_CAMERA_INDEX`·`VISION_FPS`(기본 15)·`VISION_MODEL_DIR`
+    - API: `POST /api/vision/start|stop|cameras`(`X-Miku-Client: 1` 필요), `GET /api/vision/preview(MJPEG)|state`, 모니터 페이지 `GET /vision`. 전체 비전 API와 모니터는 HTTP Basic 인증(`miku` / `VISION_API_TOKEN`)이 필요하며 비밀값이 없으면 503. `VISION_AUTOSTART`·`VISION_CAMERA_INDEX`·`VISION_FPS`(기본 15)·`VISION_MODEL_DIR`
     - 채팅 연동: 실행 중이면 `[시각] 웹캠: …` 요약을 유저 메시지 앞에 삽입 (기억 검색 쿼리에는 미포함)
 - [ ] **멀티모달 이해**: Gemma 4 Vision(이미지 직접 입력)·화면 인식(Eye2) 미구현
 

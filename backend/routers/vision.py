@@ -1,27 +1,47 @@
 import asyncio
+import os
+import secrets
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from schemas.vision import (
     VisionCamerasResponse,
     VisionRunStatus,
     VisionStateResponse,
 )
-from services.vision_service import (
-    VisionServiceError,
-    get_vision_service,
-    probe_cameras,
-)
+from services.vision_service import VisionServiceError, get_vision_service
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 CLIENT_HEADER_VALUE = "1"
+basic_auth = HTTPBasic(auto_error=False)
 
-page_router = APIRouter(tags=["vision"])
-router = APIRouter(prefix="/api/vision", tags=["vision"])
+
+async def require_vision_auth(
+    credentials: Optional[HTTPBasicCredentials] = Depends(basic_auth),
+):
+    token = os.getenv("VISION_API_TOKEN", "")
+    if not token:
+        raise HTTPException(status_code=503, detail="VISION_API_TOKEN 설정이 필요합니다.")
+    if credentials is None or not (
+        secrets.compare_digest(credentials.username.encode("utf-8"), b"miku")
+        and secrets.compare_digest(credentials.password.encode("utf-8"), token.encode("utf-8"))
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="비전 인증이 필요합니다.",
+            headers={"WWW-Authenticate": 'Basic realm="Miku Vision"'},
+        )
+
+
+page_router = APIRouter(tags=["vision"], dependencies=[Depends(require_vision_auth)])
+router = APIRouter(
+    prefix="/api/vision", tags=["vision"], dependencies=[Depends(require_vision_auth)]
+)
 
 
 @page_router.get("/vision")
@@ -47,27 +67,21 @@ async def vision_start(camera_index: Optional[int] = None):
 @router.post("/stop", response_model=VisionRunStatus, dependencies=[Depends(require_miku_client)])
 async def vision_stop():
     service = get_vision_service()
-    await asyncio.to_thread(service.stop)
+    if not await asyncio.to_thread(service.stop):
+        raise HTTPException(
+            status_code=503,
+            detail="캡처 스레드가 아직 종료되지 않았습니다. 잠시 후 다시 시도하세요.",
+        )
     return VisionRunStatus(running=service.is_running, camera_index=service.camera_index)
 
 
 @router.post("/cameras", response_model=VisionCamerasResponse, dependencies=[Depends(require_miku_client)])
 async def vision_cameras():
     service = get_vision_service()
-    was_running = service.is_running
-    if not await asyncio.to_thread(service.stop):
-        raise HTTPException(
-            status_code=503,
-            detail="캡처 스레드가 아직 종료되지 않아 카메라를 훑을 수 없습니다. 잠시 후 다시 시도하세요.",
-        )
     try:
-        cameras = await asyncio.to_thread(probe_cameras)
-    finally:
-        if was_running:
-            try:
-                await asyncio.to_thread(service.start)
-            except VisionServiceError:
-                pass
+        cameras, was_running = await asyncio.to_thread(service.probe)
+    except VisionServiceError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     return VisionCamerasResponse(
         cameras=cameras,
         was_running=was_running,

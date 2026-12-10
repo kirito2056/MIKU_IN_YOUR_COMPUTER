@@ -32,18 +32,21 @@ def resolve_project_path(path: str) -> Path:
 
 
 def get_default_ref() -> Tuple[Optional[str], Optional[str]]:
-    if not SLICED_LIST.exists():
-        return None, None
-    with open(SLICED_LIST, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or "|" not in line:
-                continue
-            parts = line.split("|", 3)
-            path = resolve_project_path(parts[0].strip())
-            text = parts[3].strip() if len(parts) > 3 else ""
-            if path.exists():
-                return str(path), text
+    try:
+        if not SLICED_LIST.exists():
+            return None, None
+        with open(SLICED_LIST, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or "|" not in line:
+                    continue
+                parts = line.split("|", 3)
+                path = resolve_project_path(parts[0].strip())
+                text = parts[3].strip() if len(parts) > 3 else ""
+                if path.exists():
+                    return str(path), text
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"⚠️ TTS 기본 참조 목록을 읽지 못함 ({SLICED_LIST}): {e}")
     return None, None
 
 
@@ -127,9 +130,12 @@ class TTSService:
         cached = self._health_cache
         if cached is not None and time.monotonic() - cached[0] < HEALTH_CACHE_TTL_S:
             return dict(cached[1])
-        ref_ok = self.is_configured()
+        try:
+            ref_path, _ = self.resolve_ref()
+        except TTSServiceError:
+            ref_path = None
+        ref_ok = ref_path is not None
         api_ok = self.check_api_reachable() if ref_ok else False
-        ref_path, _ = (self.resolve_ref() if ref_ok else (None, None))
         status = {
             "configured": ref_ok,
             "api_reachable": api_ok,

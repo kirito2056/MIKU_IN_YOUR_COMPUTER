@@ -680,7 +680,11 @@ class MemoryService:
     def store_turns(
         self, conv: Conversation, user_message: str, miku_response: str, emotion: Optional[str]
     ) -> None:
-        user_vec = self._embedder.embed_document(user_message)
+        try:
+            user_vec = self._vec(self._embedder.embed_document(user_message))
+        except Exception as e:
+            print(f"⚠️ 발화 임베딩 실패 (임베딩 없이 저장): {e}")
+            user_vec = None
         emotion_json = json.dumps({"hidden": emotion} if emotion else {}, ensure_ascii=False)
 
         def work(cur) -> None:
@@ -690,7 +694,7 @@ class MemoryService:
                 VALUES (%s, %s, 'user', %s, %s::vector, %s::jsonb), (%s, %s, 'miku', %s, NULL, '{}'::jsonb)
                 """,
                 (
-                    self.user_id, conv.session_id, user_message, self._vec(user_vec), emotion_json,
+                    self.user_id, conv.session_id, user_message, user_vec, emotion_json,
                     self.user_id, conv.session_id, miku_response,
                 ),
             )
@@ -813,6 +817,7 @@ class MemoryService:
         for conv in conversations:
             if not conv.close(llm_service, timeout=timeout):
                 print(f"⚠️ 대화 종료 대기 시간 초과 ({timeout:.0f}초): {conv.session_id}")
+                conv.close(llm_service)
         self._pool.shutdown(wait=True)
         with self._db_lock:
             self._shutdown = True

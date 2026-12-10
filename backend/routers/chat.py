@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from threading import Event, Thread
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 from fastapi import (
     APIRouter,
@@ -36,6 +36,7 @@ from services.idle_service import (
     system_input_idle_s,
     unregister_session,
 )
+from services.llamacpp_service import ContextLimitError
 from services.memory_service import Conversation, get_memory_service, today_line
 from services.persona import MIKU_SYSTEM_PROMPT
 from services.tts_service import TTSServiceError
@@ -65,16 +66,50 @@ async def get_loaded_llm(request: Request):
     return llm_service
 
 
+async def require_allowed_origin(request: Request) -> None:
+    origin = request.headers.get("origin")
+    if origin is None or origin in getattr(request.app.state, "allowed_origins", []):
+        return
+    host = request.headers.get("host")
+    if host and origin == f"{request.url.scheme}://{host}":
+        return
+    raise HTTPException(status_code=403, detail="허용되지 않은 Origin입니다.")
+
+
 async def _memory_service_for(use_memory: bool):
     if not use_memory:
         return None
     return await asyncio.to_thread(get_memory_service)
 
 
+async def _prepare_with_memory(
+    open_conversation: Callable[[], Awaitable[Optional[Conversation]]],
+    raw_message: str,
+    llm_service,
+    prompt_message: str,
+) -> Tuple[Optional[Conversation], Optional[Dict], Optional[List[Dict[str, str]]]]:
+    memory = None
+    try:
+        memory = await open_conversation()
+        if memory is None:
+            return None, None, None
+        insight, messages = await asyncio.to_thread(
+            memory.prepare, raw_message, llm_service, prompt_message
+        )
+        return memory, insight, messages
+    except Exception:
+        logger.exception("기억 준비 실패 (기억 없이 진행)")
+        return memory, None, None
+
+
 _rest_conversation_lock = asyncio.Lock()
 
 
-@router.post("/api/chat", response_model=ChatResponse)
+@router.post(
+    "/api/chat",
+    response_model=ChatResponse,
+    dependencies=[Depends(require_allowed_origin)],
+)
 async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm)):
     try:
         message = _with_vision_context(request.message) if request.use_vision else request.message
@@ -86,23 +121,31 @@ async def chat_endpoint(request: ChatRequest, llm_service=Depends(get_loaded_llm
         memory_service = await _memory_service_for(request.use_memory)
         if memory_service is not None:
             async with _rest_conversation_lock:
-                memory = await asyncio.to_thread(memory_service.default_conversation)
-                insight, messages = await asyncio.to_thread(
-                    memory.prepare, request.message, llm_service, message
+                memory, insight, messages = await _prepare_with_memory(
+                    lambda: asyncio.to_thread(memory_service.default_conversation),
+                    request.message,
+                    llm_service,
+                    message,
                 )
-                response = await asyncio.to_thread(
-                    llm_service.chat_messages, messages, **gen_kwargs
-                )
-                memory.after_exchange(
-                    request.message, response, llm_service,
-                    emotion=(insight or {}).get("숨은_감정"),
-                )
+                if messages is not None:
+                    response = await asyncio.to_thread(
+                        llm_service.chat_messages, messages, **gen_kwargs
+                    )
+                else:
+                    response = await asyncio.to_thread(llm_service.chat, message, **gen_kwargs)
+                if memory is not None:
+                    memory.after_exchange(
+                        request.message, response, llm_service,
+                        emotion=(insight or {}).get("숨은_감정"),
+                    )
         else:
             response = await asyncio.to_thread(llm_service.chat, message, **gen_kwargs)
         return ChatResponse(
             response=response,
             model_loaded=True
         )
+    except ContextLimitError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception:
         logger.exception("REST 채팅 응답 생성 실패")
         raise HTTPException(status_code=500, detail="응답 생성 실패")
@@ -444,13 +487,9 @@ async def _handle_chat(session: WsSession, data: dict) -> None:
         if data.get("use_vision", True):
             user_message = _with_vision_context(user_message)
 
-        memory = await _session_conversation(session)
-        insight = None
-        messages = None
-        if memory is not None:
-            insight, messages = await asyncio.to_thread(
-                memory.prepare, raw_message, llm_service, user_message
-            )
+        memory, insight, messages = await _prepare_with_memory(
+            lambda: _session_conversation(session), raw_message, llm_service, user_message
+        )
 
         if use_stream:
             response = await _stream_llm_over_ws(
@@ -539,7 +578,18 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if msg_type == "chat":
                 async with session.lock:
-                    await _handle_chat(session, data)
+                    request_id = data.get("request_id")
+                    tracked = type(request_id) is int and request_id >= 0
+                    if tracked:
+                        await websocket.send_json({"type": "request_start", "request_id": request_id})
+                    try:
+                        await _handle_chat(session, data)
+                    except Exception as e:
+                        if not tracked:
+                            raise
+                        await websocket.send_json({"type": "error", "message": str(e)})
+                    if tracked:
+                        await websocket.send_json({"type": "request_end", "request_id": request_id})
 
             elif msg_type == "tts":
                 text = data.get("text")

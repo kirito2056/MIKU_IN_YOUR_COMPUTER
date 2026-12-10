@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, net, protocol, screen } from 'electron';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { coveredRatio, getForegroundWindowRect, isWindowShown, type WindowRect } from './foregroundWindow';
+import type { WindowRect } from './foregroundWindow';
 
 const isDev =
   process.env.MIKU_DEV === '1' ||
@@ -127,6 +127,8 @@ function moveToDisplay(win: BrowserWindow, display: Electron.Display) {
 
 function watchPerchTarget(win: BrowserWindow) {
   if (process.platform !== 'win32') return;
+  const { coveredRatio, getForegroundWindowRect, isWindowShown } =
+    require('./foregroundWindow') as typeof import('./foregroundWindow');
   const ownHwnd = win.getNativeWindowHandle().readBigUInt64LE(0);
   let last = '';
   let standing: PerchTarget | null = null;

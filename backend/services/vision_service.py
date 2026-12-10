@@ -5,7 +5,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -214,6 +214,23 @@ class VisionService:
             return False
         self._thread = None
         return True
+
+    def probe(self) -> Tuple[list, bool]:
+        with self._control_lock:
+            was_running = self.is_running
+            should_resume = was_running and not self._stop_event.is_set()
+            if not self._stop_locked():
+                raise VisionServiceError(
+                    "캡처 스레드가 아직 종료되지 않아 카메라를 훑을 수 없습니다. 잠시 후 다시 시도하세요."
+                )
+            try:
+                return probe_cameras(), was_running
+            finally:
+                if should_resume:
+                    try:
+                        self._start_locked(None)
+                    except VisionServiceError:
+                        pass
 
     def get_state(self) -> Optional[Eye1Schema]:
         with self._lock:

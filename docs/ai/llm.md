@@ -23,4 +23,5 @@
 -   **Engine**: `llama-server` 바이너리 (llama.cpp). 백엔드(`services/llamacpp_service.py`)가 서브프로세스로 자동 기동하고 OpenAI 호환 API(`/v1/chat/completions`, SSE 스트리밍)로 호출한다. 맥은 `brew install llama.cpp`(Metal).
 -   **임베딩**: EmbeddingGemma-300M Q8_0를 별도 `llama-server --embedding`(8091)으로 띄운다 (`services/embedding_service.py`).
 -   **생성 옵션**: Gemma 4 thinking 모드는 끔 (`enable_thinking: false`). 파서 실패(500)는 최대 2회 재시도.
+-   **컨텍스트 맞추기** (2026-12-10)에는 `chat_messages`·`chat_messages_stream`이 `/apply-template`로 렌더링한 프롬프트를 `/tokenize`로 세고, `슬롯 컨텍스트 - max_new_tokens`에 맞춘다. 오래된 이력은 사용자·답변 쌍부터 제거하고, 그래도 넘으면 미쿠의 기본 페르소나를 보존하며 시스템 프롬프트 뒤의 검색 기억 블록 등을 제거한다. 선제 발화의 현재 상황 블록은 보존한다. 남은 컨텍스트가 요청한 출력 길이보다 짧으면 출력 길이를 줄인다. 이번 발화와 기본 페르소나만으로 컨텍스트를 가득 채우면 발화를 줄여 달라는 오류를 반환한다. REST 응답은 설명을 담은 HTTP 422다. 원래 이력과 이번 발화는 수정하지 않는다. 슬롯 컨텍스트는 매 요청 `/props`의 `default_generation_settings.n_ctx`를 쓰고 읽기 실패 시 `LLAMA_CTX_SIZE`를 쓴다. 템플릿·토큰 API 실패 시 UTF-8 바이트 수와 메시지당 128토큰의 여유로 보수적으로 계산한다. 해당 요청에서는 실패한 측정 API를 재시도하지 않는다.
 -   transformers(HF 4-bit) 서빙 백엔드는 2026-10-05에 삭제했다. transformers는 파인튜닝·병합에만 쓴다.

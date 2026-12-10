@@ -62,6 +62,36 @@ class IdleWebSocketTest(unittest.TestCase):
             )
             self.assertEqual(res.status_code, 404)
 
+    def test_request_markers_include_errors_after_text_response(self):
+        with mock.patch.object(chat, "_react_without_tts", side_effect=RuntimeError("reaction failed")):
+            with make_client(FakeLlm()) as client:
+                with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
+                    for request_id in (1, 2, 3):
+                        ws.send_json({
+                            "type": "chat", "message": "안녕", "with_tts": False,
+                            "use_memory": False, "request_id": request_id,
+                        })
+                    for request_id in (1, 2, 3):
+                        received = receive_until(ws, "request_end")
+                        self.assertEqual(received[0], {"type": "request_start", "request_id": request_id})
+                        self.assertEqual(received[-1], {"type": "request_end", "request_id": request_id})
+                        self.assertEqual([msg["type"] for msg in received][-3:], [
+                            "stream_end", "error", "request_end",
+                        ])
+
+    def test_request_markers_include_unexpected_handler_errors(self):
+        with mock.patch.object(chat, "_handle_chat", side_effect=RuntimeError("unexpected failure")):
+            with make_client(FakeLlm()) as client:
+                with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
+                    ws.send_json({"type": "chat", "message": "안녕", "request_id": 1})
+                    self.assertEqual(receive_until(ws, "request_end"), [
+                        {"type": "request_start", "request_id": 1},
+                        {"type": "error", "message": "unexpected failure"},
+                        {"type": "request_end", "request_id": 1},
+                    ])
+                    ws.send_json({"type": "ping"})
+                    self.assertEqual(ws.receive_json(), {"type": "pong"})
+
     def test_proactive_flow(self):
         llm = FakeLlm()
         with make_client(llm) as client:

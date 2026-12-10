@@ -10,6 +10,7 @@ if hasattr(sys.stdout, "reconfigure"):
         pass
 
 import argparse
+import atexit
 import json
 import random
 from datetime import datetime, timezone
@@ -134,6 +135,13 @@ def build_collator(tokenizer):
     )
 
 
+def remove_if_empty(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError:
+        pass
+
+
 def next_output_dir(backend_dir: Path) -> Path:
     outputs_dir = backend_dir / "models" / "outputs"
     outputs_dir.mkdir(parents=True, exist_ok=True)
@@ -147,7 +155,15 @@ def next_output_dir(backend_dir: Path) -> Path:
                 pass
 
     next_v = max(versions) + 1 if versions else 1
-    return outputs_dir / f"miku_gemma4_v{next_v}"
+    while True:
+        output_dir = outputs_dir / f"miku_gemma4_v{next_v}"
+        try:
+            output_dir.mkdir()
+        except FileExistsError:
+            next_v += 1
+            continue
+        atexit.register(remove_if_empty, output_dir)
+        return output_dir
 
 
 def main() -> None:
@@ -178,6 +194,11 @@ def main() -> None:
         type=float,
         default=14.0,
         help="이 프로세스가 사용할 VRAM 상한(GB). 초과 시 시스템 freeze 대신 OOM 에러로 종료된다. 0이면 미적용.",
+    )
+    parser.add_argument(
+        "--trust_remote_code",
+        action="store_true",
+        help="모델 폴더에 든 사용자 정의 Python 코드 실행을 허용한다. 출처를 믿는 모델에만 쓸 것.",
     )
     args = parser.parse_args()
 
@@ -230,7 +251,7 @@ def main() -> None:
 
     print("\n📥 프로세서/토크나이저 로딩 중...")
     try:
-        processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
+        processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=args.trust_remote_code)
     except Exception as e:
         if is_hf_gated_or_auth_error(e):
             print_hf_gated_model_hint()
@@ -267,7 +288,7 @@ def main() -> None:
     load_kw = dict(
         quantization_config=bnb_config,
         device_map=device_map,
-        trust_remote_code=True,
+        trust_remote_code=args.trust_remote_code,
         low_cpu_mem_usage=True,
         attn_implementation="eager",
         dtype=bnb_compute_dtype if has_gpu else torch.float32,

@@ -26,6 +26,8 @@
 
 ### 4.1 TTS 스트리밍 테스트
 
+백엔드는 참조 음원과 전사문을 `TTS_REF_WAV_PATH`와 `TTS_PROMPT_TEXT`에서 읽고, 빠진 값은 `voice/datasets/asr/sliced.list`에서 찾는다. 목록을 읽거나 UTF-8로 해석하는 데 실패하면 경고를 남긴다. 사용할 참조 음원이 없으면 TTS 상태는 `configured: false`가 되고 텍스트 채팅은 계속 사용할 수 있다.
+
 **1. API 서버 실행**
 ```powershell
 $env:PYTHONIOENCODING="utf-8"   # 없으면 합성 중 중국어 로그 출력에서 cp949 오류로 500

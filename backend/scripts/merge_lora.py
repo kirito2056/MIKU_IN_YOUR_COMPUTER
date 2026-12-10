@@ -10,7 +10,7 @@ if str(BACKEND_DIR) not in sys.path:
 from finetuning.model_utils import resolve_backend_path
 
 
-def merge_lora(base_model_path: str, lora_path: str, output_path: str):
+def merge_lora(base_model_path: str, lora_path: str, output_path: str, trust_remote_code: bool = False):
     import torch
     from peft import PeftModel
     from transformers import AutoModelForMultimodalLM, AutoProcessor
@@ -33,13 +33,13 @@ def merge_lora(base_model_path: str, lora_path: str, output_path: str):
         base_model_path,
         device_map="cpu",
         low_cpu_mem_usage=True,
-        trust_remote_code=True,
+        trust_remote_code=trust_remote_code,
         dtype=torch.float16,
         attn_implementation="eager",
     )
 
     print("2. Loading processor...")
-    processor = AutoProcessor.from_pretrained(base_model_path, trust_remote_code=True)
+    processor = AutoProcessor.from_pretrained(base_model_path, trust_remote_code=trust_remote_code)
 
     print(f"3. Applying LoRA adapter... ({lora_path})")
     peft_model = PeftModel.from_pretrained(base_model, lora_path, device_map="cpu")
@@ -64,6 +64,11 @@ if __name__ == "__main__":
     parser.add_argument("--base_model", default="models/Gemma4_12B", help="베이스 모델 경로")
     parser.add_argument("--lora", default="models/outputs/miku_gemma4_v6", help="학습된 LoRA 경로")
     parser.add_argument("--output", default="models/miku_Gemma4_12B_merged", help="병합된 모델을 저장할 경로")
+    parser.add_argument(
+        "--trust_remote_code",
+        action="store_true",
+        help="모델 폴더에 든 사용자 정의 Python 코드 실행을 허용한다. 출처를 믿는 모델에만 쓸 것.",
+    )
 
     args = parser.parse_args()
-    merge_lora(args.base_model, args.lora, args.output)
+    merge_lora(args.base_model, args.lora, args.output, args.trust_remote_code)

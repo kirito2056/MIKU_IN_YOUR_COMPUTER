@@ -60,6 +60,8 @@ python scripts/dev_db.py
 python scripts/dev_db.py --reset   # DB volume 초기화
 ```
 
+`dev_db.py`는 `DATABASE_URL`의 호스트가 `localhost` 또는 `127.0.0.1`이고, 포트가 컨테이너의 게시 포트이며, DB 이름이 `miku`인지 확인한다. 스키마를 적용하는 연결은 `127.0.0.1`로 고정한다. 첫 쓰기 전에 그 연결에서 읽은 PostgreSQL 시스템 식별자를 상태 확인이 끝난 컨테이너의 식별자와 비교한다. 식별자 조회에는 `pg_control_system()` 실행 권한이 필요하다.
+
 ### 3. 연결 확인
 
 ```powershell
@@ -115,6 +117,7 @@ Docker Desktop을 쓰지 않을 때만 [PostgreSQL 17 Windows 설치](https://ww
 - `apply_schema.py`는 적용한 파일의 체크섬을 `schema_migrations.checksum`에 기록한다
 - 이미 적용된 파일의 내용이 바뀌면 실패한다. 기존 DB에 반영할 변경은 새 번호 파일로 추가한다
 - 의도한 변경(새 DB 전용 정리 등)이면 `--accept-changed`로 체크섬만 갱신한다
+- `014_drop_unused.sql`은 삭제 후보 테이블에 `ACCESS EXCLUSIVE` 잠금을 잡은 뒤 비었는지 검사한다. 초기 사용자 정리에서는 해당 사용자 행과 기본 성장 수치 행도 검사 전에 잠근다. 이미 014를 적용한 DB는 체크섬 변경 목록을 검토한 뒤 `python db/apply_schema.py --accept-changed`로 기록을 갱신할 수 있다.
 
 ## 벡터 검색
 

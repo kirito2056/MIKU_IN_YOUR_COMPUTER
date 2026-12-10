@@ -16,6 +16,7 @@ export type ConnectionStatus =
   | 'error'
 
 type ServerMessage =
+  | { type: 'request_start' | 'request_end'; request_id: number }
   | { type: 'response'; message: string }
   | { type: 'stream_start' }
   | { type: 'stream_chunk'; text: string }
@@ -48,6 +49,7 @@ type SendOptions = {
 }
 
 type Turn = {
+  requestId: number
   resolve: (text: string) => void
   reject: (err: Error) => void
   callbacks?: StreamCallbacks
@@ -65,7 +67,10 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const keepaliveTimer = useRef<ReturnType<typeof setInterval> | null>(null)
   const turnRef = useRef<Turn | null>(null)
-  const abandonedTurn = useRef<{ withTts: boolean } | null>(null)
+  const nextRequestId = useRef(0)
+  const responseRequestId = useRef<number | null>(null)
+  const completedRequestId = useRef<number | null>(null)
+  const requestMarkersObserved = useRef(false)
   const audioChunksRef = useRef<string[]>([])
   const pendingMotion = useRef<string | null>(null)
   const pendingReaction = useRef<{ action: string; emotion: string } | null>(null)
@@ -81,6 +86,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
     const turn = turnRef.current
     if (!turn) return
     turnRef.current = null
+    completedRequestId.current = err ? null : turn.requestId
     if (turn.timer) clearTimeout(turn.timer)
     if (err) {
       turn.reject(err)
@@ -101,8 +107,13 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
     if (turn.timer) clearTimeout(turn.timer)
     turn.timer = setTimeout(() => {
       if (turnRef.current !== turn) return
-      abandonedTurn.current = { withTts: turn.withTts }
+      if (proactiveRef.current === null) {
+        audioChunksRef.current = []
+        pendingMotion.current = null
+        pendingReaction.current = null
+      }
       endTurn(new Error('응답 시간이 초과되었습니다.'))
+      if (!requestMarkersObserved.current) wsRef.current?.close()
     }, WS_REQUEST_IDLE_TIMEOUT_MS)
   }, [endTurn])
 
@@ -137,7 +148,8 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
       if (unmounted.current || wsRef.current !== ws) return
       reconnectAttempts.current = 0
       lastServerError.current = null
-      abandonedTurn.current = null
+      responseRequestId.current = null
+      requestMarkersObserved.current = false
       setStatus('connected')
       setStatusMessage('연결됨')
       if (keepaliveTimer.current) clearInterval(keepaliveTimer.current)
@@ -149,7 +161,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
     }
 
     ws.onmessage = (event) => {
-      if (unmounted.current || wsRef.current !== ws) return
+      if (unmounted.current || wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return
       let data: ServerMessage
       try {
         data = JSON.parse(event.data)
@@ -163,15 +175,13 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
         return
       }
 
-      const abandoned = abandonedTurn.current
-      if (abandoned) {
-        const finished =
-          data.type === 'error' ||
-          data.type === 'tts_error' ||
-          data.type === 'audio_end' ||
-          (!abandoned.withTts &&
-            (data.type === 'stream_end' || data.type === 'response'))
-        if (finished) abandonedTurn.current = null
+      if (data.type === 'request_start') {
+        requestMarkersObserved.current = true
+        responseRequestId.current = data.request_id
+        return
+      }
+      if (data.type === 'request_end') {
+        if (responseRequestId.current === data.request_id) responseRequestId.current = null
         return
       }
 
@@ -203,6 +213,11 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
       }
 
       const turn = turnRef.current
+      if (
+        proactiveTrigger === null &&
+        responseRequestId.current !== null &&
+        responseRequestId.current !== (turn?.requestId ?? completedRequestId.current)
+      ) return
       if (turn) armTurnTimeout()
 
       switch (data.type) {
@@ -273,7 +288,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
     ws.onclose = () => {
       if (unmounted.current || wsRef.current !== ws) return
       wsRef.current = null
-      abandonedTurn.current = null
+      responseRequestId.current = null
       proactiveRef.current = null
       if (keepaliveTimer.current) {
         clearInterval(keepaliveTimer.current)
@@ -344,9 +359,11 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
       pendingMotion.current = null
       pendingReaction.current = null
       const withTts = options?.withTts ?? false
+      const requestId = ++nextRequestId.current
 
       return new Promise((resolve, reject) => {
         turnRef.current = {
+          requestId,
           resolve,
           reject,
           callbacks: options?.streamCallbacks,
@@ -358,6 +375,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
         ws.send(
           JSON.stringify({
             type: 'chat',
+            request_id: requestId,
             message,
             stream: options?.stream ?? true,
             with_tts: withTts,

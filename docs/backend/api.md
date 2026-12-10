@@ -1,29 +1,31 @@
 # API 명세 (API Specification)
 
-## 0. 구현된 API (2026-10 기준)
+## 0. 구현된 API (2026-12 기준)
 
 서버: `python main.py` → `http://127.0.0.1:8000`. 아래 §1~§5는 계획(미구현) 명세다.
 
 ### 보안
-- 인증 헤더 없음. CORS·WebSocket 모두 **Origin 허용 목록**으로 검사 (`ALLOWED_ORIGINS`, 비우면 `http://localhost:5173`, `http://127.0.0.1:5173`, `app://miku`).
+- CORS와 WebSocket은 `ALLOWED_ORIGINS`의 출처 목록을 사용한다. 비우면 `http://localhost:5173`, `http://127.0.0.1:5173`, `app://miku`를 허용한다.
 - WS 연결은 Origin 헤더가 없거나 허용 목록에 없으면 1008로 닫는다.
-- `Host` 헤더는 `127.0.0.1`·`localhost`만 받는다 (`TrustedHostMiddleware`, 그 외 400). DNS 리바인딩 차단용.
-- 비전 제어(`POST /api/vision/start|stop|cameras`)·선제 발화 강제 실행(`POST /api/idle/trigger`)·활동 상태 강제(`POST /api/idle/activity`)는 `X-Miku-Client: 1` 헤더가 없으면 403. 커스텀 헤더라 다른 출처에서는 CORS 프리플라이트를 통과해야만 보낼 수 있다.
+- `POST /api/chat`은 Origin 헤더가 있으면 허용 목록 또는 백엔드 자신의 출처(요청 스킴·호스트·포트와 일치)인지 검사한다. 다른 출처는 추론과 기억 처리 전에 403으로 거부한다. Origin이 없는 curl·스크립트 요청은 받는다.
+- `TrustedHostMiddleware`가 `127.0.0.1`, `localhost`, 테스트용 `testserver`를 허용하고 다른 Host 헤더에는 400을 반환한다.
+- `/vision`과 모든 `/api/vision/*`는 HTTP Basic 인증을 요구한다. 사용자 이름은 `miku`, 비밀번호는 직접 생성한 충분히 긴 ASCII 비밀값 `VISION_API_TOKEN`이다. 비밀값이 비어 있으면 503, 인증이 없거나 틀리면 401이다. 브라우저에서 `/vision`을 열어 로그인하면 미리보기와 API에도 인증이 적용된다. 비밀값은 다른 OS 계정이 읽을 수 없는 환경변수나 사용자 전용 설정 파일에 보관한다.
+- 비전 제어와 `POST /api/idle/trigger`·`POST /api/idle/activity`에는 `X-Miku-Client: 1` 헤더가 필요하다. 헤더가 없거나 값이 다르면 403을 반환한다.
 
 ### REST
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET | `/` | 서버 상태 (`model_loaded`, `tts_ready`, `platform`) |
 | GET | `/health` | 헬스체크 (`model_loaded`: 요청마다 llama-server `/health`를 다시 확인, `tts` 상태) |
-| POST | `/api/chat` | 텍스트 대화. Body `ChatRequest`: `message`(1~2000자), `max_new_tokens`(200), `temperature`(0.7), `top_p`(0.9), `use_vision`(true), `use_memory`(true) → `{response, model_loaded}`. REST는 공용 대화 하나를 쓴다. llama-server가 내려가 있으면 503 |
+| POST | `/api/chat` | 텍스트 대화. Body `ChatRequest`: `message`(1~2000자), `max_new_tokens`(200), `temperature`(0.7), `top_p`(0.9), `use_vision`(true), `use_memory`(true) → `{response, model_loaded}`. REST는 공용 대화 하나를 쓴다. llama-server가 내려가 있으면 503, 이력과 검색 기억을 제거해도 입력이 컨텍스트에 차면 422를 반환한다. 기억 준비가 실패하면 REST와 WS 모두 현재 발화만으로 답한다. |
 | GET | `/api/tts/health` | GPT-SoVITS 설정·연결 상태 (`configured`, `api_reachable`, `ready`). 결과는 5초 캐시 |
 | POST | `/api/tts/synthesize` | `{text}`(1~2000자) → 음성 스트림. 미설정 시 503 |
-| POST | `/api/vision/start` | 웹캠 분석(Eye1) 시작 (`?camera_index=`). `X-Miku-Client: 1` 필요 |
-| POST | `/api/vision/stop` | 웹캠 분석 중지. `X-Miku-Client: 1` 필요 |
-| POST | `/api/vision/cameras` | 캡처를 잠시 멈추고 카메라를 훑어 목록 반환, 실행 중이었으면 다시 시작. `X-Miku-Client: 1` 필요 |
-| GET | `/api/vision/preview` | 분석 프레임 MJPEG 스트림 |
-| GET | `/api/vision/state` | 최신 Eye1 분석 결과 |
-| GET | `/vision` | 비전 모니터 페이지 (`static/vision_monitor.html`) |
+| POST | `/api/vision/start` | 웹캠 분석(Eye1) 시작 (`?camera_index=`). Basic 인증과 `X-Miku-Client: 1` 필요 |
+| POST | `/api/vision/stop` | 웹캠 분석 중지. 스레드 종료 대기가 시간 초과되면 503. Basic 인증과 `X-Miku-Client: 1` 필요 |
+| POST | `/api/vision/cameras` | 캡처를 잠시 멈추고 카메라를 훑어 목록 반환, 실행 중이었고 정지 요청이 없었으면 다시 시작. `was_running`은 검색 직전 스레드의 실행 여부이다. 훑는 동안 들어온 `start`·`stop`은 훑기와 재시작이 끝난 뒤에 처리된다. Basic 인증과 `X-Miku-Client: 1` 필요 |
+| GET | `/api/vision/preview` | 분석 프레임 MJPEG 스트림. Basic 인증 필요 |
+| GET | `/api/vision/state` | 최신 Eye1 분석 결과. Basic 인증 필요 |
+| GET | `/vision` | 비전 모니터 페이지 (`static/vision_monitor.html`). Basic 인증 필요 |
 | GET | `/api/idle/state` | 유휴 선제 발화 상태: `enabled`, `activity_enabled`, `now`(가짜 시각 반영), `triggers`, `thresholds`(활동 감지 임계값), 연결별 `sessions`(`activity`(`mode`: `active`/`focused`/`away`/`unknown`, `since`, `last_input_at`, `input_idle_min`, `face`, `streak_min`, `away_min`, `return_blocked`), `last_user_at`, `last_miku_at`, `unanswered`, `history`, `blocked`(차단 사유: `disabled`/`busy`/`away`/`focused`/`no_user_yet`/`unanswered`/`recent_activity`/`hourly_limit`/`daily_limit`), `next_trigger`) |
 | POST | `/api/idle/activity?state=<away\|focused\|active>&minutes=<N>` | 열린 모든 WS 연결의 활동 상태를 강제로 바꿈 → `{state, minutes, sessions}`. `away`: N분(기본 30) 전부터 비운 것으로, 3초 뒤의 입력부터 복귀로 판정. `focused`: 연속 입력이 N분(기본 `focus_s`+1분) 전부터 이어진 것으로. 모르는 상태면 400. `X-Miku-Client: 1` 필요 (테스트용) |
 | POST | `/api/idle/trigger?trigger=<id>` | 시간대·빈도 제한을 무시하고 열린 모든 WS 연결에서 선제 발화를 즉시 시작 (응답 처리 중인 연결은 건너뜀) → `{trigger, fired, skipped_busy}`. 모르는 id면 404. `X-Miku-Client: 1` 필요 (테스트용) |
@@ -33,16 +35,19 @@
 
 연결마다 독립된 `Conversation`(L1 단기기억·세션)을 연다. 재연결하면 새 대화로 시작하며 이전 L1은 복원되지 않는다 (장기 기억은 DB에서 회상).
 
+앱은 이 연결에서 `request_start`를 한 번이라도 받으면 시간 초과 후에도 같은 연결로 재시도한다. 첫 `request_start`를 받기 전에 시간 초과가 나면 연결을 닫고 새 세션에서 재시도할 수 있다. 요청 ID를 지원하지 않는 이전 백엔드에도 이 동작을 적용한다.
+
 클라이언트 → 서버
 | type | 필드 |
 |---|---|
-| `chat` | `message`, `stream`(true), `with_tts`, `use_vision`(true), `use_memory`(true), `max_new_tokens`, `temperature`, `top_p` |
+| `chat` | `message`, `stream`(true), `with_tts`, `use_vision`(true), `use_memory`(true), `max_new_tokens`, `temperature`, `top_p`, 선택적 `request_id`(0 이상의 정수) |
 | `tts` | `text` |
 | `ping` | — |
 
 서버 → 클라이언트
 | type | 설명 |
 |---|---|
+| `request_start` / `request_end`(`request_id`) | ID가 있는 `chat`을 처리할 때 보낸다. 두 메시지 사이에 해당 요청의 텍스트·표정·음성·오류가 온다. 앱은 이를 이용해 시간 초과된 응답과 재시도한 질문을 구분한다. |
 | `stream_start` / `stream_chunk`(`text`) / `stream_end`(`message`) | 스트리밍 응답 |
 | `response`(`message`) | `stream: false`일 때 전체 응답 |
 | `expression`(`motion`, `action`, `emotion`, `audio`) | TTS 합성 직전, `audio_start`보다 먼저. `with_tts`가 꺼져 있으면 `stream_end`/`response` 뒤에 `audio: false`로 보내고 프론트는 바로 적용한다. `motion`은 재생할 VRMA 이름(없으면 `null` → VRMA 없이 쉬는 자세), `action`은 몸동작(`없음`·`끄덕`·`갸웃`·`시선피하기`·`고개숙임`·`손흔들기`·`박수`·`주먹`·`윙크`·`빙글`·`팔벌리기`·`구석으로`), `emotion`은 감정(`평소`·`기쁨`·`다정`·`시무룩`·`화남`·`놀람`·`수줍음`). 태거·임베딩 둘 다 안 되면 보내지 않는다 (`docs/ai/voice.md` §4.4) |
