@@ -1,5 +1,7 @@
 import json
+import math
 import os
+import re
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -24,6 +26,18 @@ def load_chat_records(dataset_path: Path, sources: list | None = None) -> list:
             raise ValueError(f"{src}: 루트는 JSON 배열이어야 합니다.")
         for i, item in enumerate(data):
             if isinstance(item, dict) and "messages" in item:
+                messages = item["messages"]
+                if not isinstance(messages, list) or not messages:
+                    print(f"  [경고] {src} 항목 {i} 건너뜀 (messages는 비어 있지 않은 배열이어야 함)")
+                    continue
+                if any(
+                    not isinstance(message, dict) or not all(
+                        isinstance(message.get(key), str) for key in ("role", "content")
+                    )
+                    for message in messages
+                ):
+                    print(f"  [경고] {src} 항목 {i} 건너뜀 (메시지의 role과 content는 문자열이어야 함)")
+                    continue
                 records.append(item)
                 if sources is not None:
                     sources.append(f"{src}#{i}")
@@ -50,9 +64,16 @@ def print_trainable_parameters(model) -> None:
     trainable_params = 0
     all_param = 0
     for _, param in model.named_parameters():
-        all_param += param.numel()
+        num_params = param.numel()
+        if type(param).__name__ == "Params4bit" and getattr(param, "bnb_quantized", True):
+            quant_state = getattr(param, "quant_state", None)
+            if quant_state is not None:
+                num_params = math.prod(quant_state.shape)
+            else:
+                num_params *= 2 * param.element_size()
+        all_param += num_params
         if param.requires_grad:
-            trainable_params += param.numel()
+            trainable_params += num_params
     print(
         f"학습 가능한 파라미터: {trainable_params:,} || "
         f"전체 파라미터: {all_param:,} || "
@@ -71,9 +92,16 @@ def print_hf_gated_model_hint() -> None:
 
 
 def is_hf_gated_or_auth_error(exc: BaseException) -> bool:
+    if isinstance(exc, FileNotFoundError):
+        return False
     t = type(exc).__name__
     s = str(exc).lower()
-    if "gatedrepo" in t.lower() or "gated" in s or "401" in str(exc) or "authenticate" in s:
+    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+    unauthorized = re.search(
+        r"\b401\s+(?:client error|unauthorized)\b|\b(?:http(?:\s+error)?|status(?:\s+code)?)\b\s*[:=]?\s*401\b",
+        s,
+    )
+    if "gatedrepo" in t.lower() or "gated" in s or status_code == 401 or unauthorized or "authenticate" in s:
         return True
     try:
         from huggingface_hub.errors import GatedRepoError

@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import math
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,8 +23,6 @@ from services.idle_service import (
 
 router = APIRouter(prefix="/api/idle", tags=["idle"])
 logger = logging.getLogger(__name__)
-
-_pending: set = set()
 
 
 @router.get("/state")
@@ -50,11 +50,28 @@ async def idle_state():
     }
 
 
-async def _fire(session, trigger, policy) -> None:
+async def _fire(session, trigger, policy, started) -> None:
+    if session.busy:
+        started.set_result("busy")
+        return
     try:
-        await speak_proactively(session, trigger, policy)
+        await speak_proactively(session, trigger, policy, started=started)
     except Exception:
         logger.exception("선제 발화 실패 (%s)", trigger.id)
+
+
+def _schedule_trigger(session, trigger, policy):
+    started = asyncio.get_running_loop().create_future()
+    task = asyncio.create_task(_fire(session, trigger, policy, started))
+    session.tasks.add(task)
+
+    def finished(task):
+        session.tasks.discard(task)
+        if not started.done():
+            started.set_result(None)
+
+    task.add_done_callback(finished)
+    return started
 
 
 @router.post("/trigger", dependencies=[Depends(require_miku_client)])
@@ -68,11 +85,13 @@ async def idle_trigger(trigger: str):
     policy = load_policy()
     sessions = active_sessions()
     ready = [s for s in sessions if not s.busy]
-    for session in ready:
-        task = asyncio.create_task(_fire(session, found, policy))
-        _pending.add(task)
-        task.add_done_callback(_pending.discard)
-    return {"trigger": found.id, "fired": len(ready), "skipped_busy": len(sessions) - len(ready)}
+    starts = [_schedule_trigger(session, found, policy) for session in ready]
+    results = await asyncio.shield(asyncio.gather(*starts))
+    return {
+        "trigger": found.id,
+        "fired": results.count("fired"),
+        "skipped_busy": len(sessions) - len(ready) + results.count("busy"),
+    }
 
 
 @router.post("/activity", dependencies=[Depends(require_miku_client)])
@@ -83,11 +102,17 @@ async def idle_activity(state: str, minutes: Optional[float] = None):
             detail=f"알 수 없는 활동 상태: {state} (가능: {', '.join(ACTIVITY_MODES)})",
         )
     policy = load_policy()
+    if not policy.activity_enabled:
+        raise HTTPException(status_code=409, detail="활동 감지가 비활성화되어 있습니다.")
     if minutes is None:
         minutes = {AWAY: 30.0, FOCUSED: policy.focus_s / 60 + 1}.get(state, 0.0)
-    if minutes < 0:
-        raise HTTPException(status_code=400, detail="minutes는 0 이상이어야 합니다.")
+    if not math.isfinite(minutes) or minutes < 0:
+        raise HTTPException(status_code=400, detail="minutes는 유한한 0 이상의 값이어야 합니다.")
     now = get_idle_clock().now()
+    try:
+        now - timedelta(minutes=minutes)
+    except (OverflowError, ValueError):
+        raise HTTPException(status_code=400, detail="minutes가 허용 날짜 범위를 벗어났습니다.")
     sessions = active_sessions()
     for session in sessions:
         session.idle.activity = forced_activity(session.idle.activity, state, now, minutes)

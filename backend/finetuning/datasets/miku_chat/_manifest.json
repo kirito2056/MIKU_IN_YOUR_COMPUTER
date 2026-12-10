@@ -11,7 +11,7 @@
     "wellness_habits": 280,
     "world_system": 250
   },
-  "note": "학습: --dataset_path datasets/miku_chat | 구조 설명: docs/ai/miku_chat_dataset.md | 페르소나 스펙: docs/ai/miku_persona.md",
+  "note": "학습: --dataset_path finetuning/datasets/miku_chat | 구조 설명: docs/ai/miku_chat_dataset.md | 페르소나 스펙: docs/ai/miku_persona.md",
   "multiturn": {
     "care_comfort": 25,
     "identity_relation": 25,

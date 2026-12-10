@@ -397,6 +397,7 @@ async def speak_proactively(
     trigger: IdleTrigger,
     policy: IdlePolicy,
     values: Optional[Mapping[str, str]] = None,
+    started: Optional[asyncio.Future] = None,
 ) -> bool:
     if session.closed or session.busy:
         return False
@@ -414,6 +415,8 @@ async def speak_proactively(
         if session.closed:
             return False
         await websocket.send_json({"type": "proactive_start", "trigger": trigger.id})
+        if started is not None and not started.done():
+            started.set_result("fired")
         try:
             text = (await _stream_llm_over_ws(
                 websocket,
