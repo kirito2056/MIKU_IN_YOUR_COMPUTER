@@ -1,5 +1,5 @@
 import argparse
-import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -33,52 +33,65 @@ def load_model_and_tokenizer(
         print("⚠️  GPU를 찾을 수 없습니다. CPU 모드로 실행됩니다.")
         use_4bit = False
 
-    bnb_config = None
-    if use_4bit and has_gpu:
-        gpu_vram_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
-        bnb_config = BitsAndBytesConfig(
-            load_in_4bit=True,
-            bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.float16,
-            bnb_4bit_use_double_quant=False,
-            llm_int8_enable_fp32_cpu_offload=False,
+    load_kwargs = {"trust_remote_code": trust_remote_code, "device_map": "auto"}
+    offload_directory = None
+    if has_gpu:
+        dtype = torch.float16
+        if use_4bit:
+            gpu_vram_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
+            if torch.cuda.is_bf16_supported():
+                dtype = torch.bfloat16
+            quantization_kwargs = dict(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=dtype,
+                bnb_4bit_use_double_quant=True,
+            )
+            load_kwargs["quantization_config"] = BitsAndBytesConfig(**quantization_kwargs)
+            print(f"   ✅ GPU VRAM: {gpu_vram_gb:.1f}GB")
+        load_kwargs["dtype"] = dtype
+        load_kwargs["attn_implementation"] = "eager"
+    else:
+        from psutil import virtual_memory
+
+        offload_directory = tempfile.TemporaryDirectory(prefix="model_offload_")
+        load_kwargs.update(
+            dtype=torch.float32,
+            max_memory={"cpu": virtual_memory().available},
+            low_cpu_mem_usage=True,
+            offload_folder=offload_directory.name,
         )
-        print(f"   ✅ GPU VRAM: {gpu_vram_gb:.1f}GB")
+        print(f"💾 디스크 오프로드 폴더: {offload_directory.name}")
 
     try:
-        load_kwargs = {"trust_remote_code": trust_remote_code}
-        if has_gpu:
-            load_kwargs["dtype"] = torch.float16
-            load_kwargs["device_map"] = "auto"
-            load_kwargs["attn_implementation"] = "eager"
-            if bnb_config:
-                load_kwargs["quantization_config"] = bnb_config
-        else:
-            load_kwargs["dtype"] = torch.float32
-            load_kwargs["device_map"] = "cpu"
-            load_kwargs["low_cpu_mem_usage"] = True
-            offload_folder = os.path.join(tempfile.gettempdir(), "model_offload")
-            os.makedirs(offload_folder, exist_ok=True)
-            load_kwargs["offload_folder"] = offload_folder
-            print(f"💾 디스크 오프로드 폴더: {offload_folder}")
-
         base_model = AutoModelForMultimodalLM.from_pretrained(model_path, **load_kwargs)
     except (ValueError, RuntimeError, MemoryError) as e:
         error_msg = str(e)
         if "CPU or the disk" in error_msg and use_4bit and has_gpu:
+            from accelerate import infer_auto_device_map, init_empty_weights
+            from transformers import AutoConfig
+
             print("⚠️  GPU 메모리 부족으로 CPU 오프로드 모드로 전환합니다.")
-            retry_kw = {
-                "quantization_config": BitsAndBytesConfig(
-                    load_in_4bit=True,
-                    bnb_4bit_quant_type="nf4",
-                    bnb_4bit_compute_dtype=torch.float16,
+            config = AutoConfig.from_pretrained(model_path, trust_remote_code=trust_remote_code)
+            with init_empty_weights():
+                empty_model = AutoModelForMultimodalLM.from_config(
+                    config, dtype=dtype, trust_remote_code=trust_remote_code, attn_implementation="eager"
+                )
+            empty_model.tie_weights()
+            device_map = infer_auto_device_map(
+                empty_model, dtype=dtype, no_split_module_classes=list(empty_model._no_split_modules or ())
+            )
+            del empty_model
+            offload_directory = tempfile.TemporaryDirectory(prefix="model_offload_")
+            load_kwargs.update(
+                quantization_config=BitsAndBytesConfig(
+                    **quantization_kwargs,
                     llm_int8_enable_fp32_cpu_offload=True,
                 ),
-                "device_map": {"": 0},
-                "trust_remote_code": trust_remote_code,
-                "attn_implementation": "eager",
-            }
-            base_model = AutoModelForMultimodalLM.from_pretrained(model_path, **retry_kw)
+                device_map=device_map,
+                offload_folder=offload_directory.name,
+            )
+            base_model = AutoModelForMultimodalLM.from_pretrained(model_path, **load_kwargs)
         elif "out of memory" in error_msg.lower() or "killed" in error_msg.lower() or isinstance(e, MemoryError):
             print("\n❌ 메모리 부족 오류 발생!")
             print("\n💡 해결 방법:")
@@ -93,14 +106,24 @@ def load_model_and_tokenizer(
         else:
             raise
 
-    processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=trust_remote_code)
+    processor_path = model_path
+    if lora_path and any(
+        (Path(lora_path) / filename).is_file()
+        for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json")
+    ):
+        processor_path = str(lora_path)
+    processor = AutoProcessor.from_pretrained(processor_path, trust_remote_code=trust_remote_code)
     tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
+    adapter_kwargs = {}
+    if offload_directory is not None:
+        base_model._offload_directory = offload_directory
+        adapter_kwargs["offload_folder"] = offload_directory.name
     if lora_path:
         print(f"📥 LoRA 어댑터 로딩: {lora_path}")
-        model = PeftModel.from_pretrained(base_model, str(lora_path))
+        model = PeftModel.from_pretrained(base_model, str(lora_path), **adapter_kwargs)
     else:
         print("   베이스 모델만 사용합니다 (LoRA 없음)")
         model = base_model
@@ -116,13 +139,17 @@ def generate_response(
     max_new_tokens: int = 512,
     temperature: float = 0.7,
     top_p: float = 0.9,
+    history=None,
 ):
     import torch
 
     messages = [
         {"role": "system", "content": MIKU_SYSTEM_PROMPT},
+        *(history or []),
         {"role": "user", "content": user_message},
     ]
+    if processor is None:
+        processor = tokenizer
     inputs = processor.apply_chat_template(
         messages,
         tokenize=True,
@@ -166,8 +193,9 @@ def generate_response(
     response = processor.decode(outputs[0][input_len:], skip_special_tokens=False)
     if hasattr(processor, "parse_response"):
         parsed = processor.parse_response(response)
-        if isinstance(parsed, dict) and parsed.get("content"):
-            return parsed["content"].strip()
+        if isinstance(parsed, dict):
+            return (parsed.get("content") or "").strip()
+    response = re.sub(r"<\|channel>thought\b.*?(?:<channel\|>|$)", "", response, flags=re.DOTALL)
     if "<|turn>model" in response:
         response = response.split("<|turn>model")[-1]
     return response.replace("<turn|>", "").strip()
@@ -201,6 +229,7 @@ def interactive_chat(model, tokenizer, processor=None):
     print("💬 대화형 모드 (종료: 'quit' 또는 'exit')")
     print("=" * 60 + "\n")
 
+    history = []
     while True:
         try:
             user_input = input("👤 당신: ").strip()
@@ -210,9 +239,12 @@ def interactive_chat(model, tokenizer, processor=None):
             if not user_input:
                 continue
             print("🤖 미쿠: ", end="", flush=True)
-            print(generate_response(model, tokenizer, user_input, processor=processor))
+            response = generate_response(model, tokenizer, user_input, processor=processor, history=history)
+            history.append({"role": "user", "content": user_input})
+            history.append({"role": "assistant", "content": response})
+            print(response)
             print()
-        except KeyboardInterrupt:
+        except (EOFError, KeyboardInterrupt):
             print("\n\n👋 대화를 종료합니다.")
             break
         except Exception as e:
