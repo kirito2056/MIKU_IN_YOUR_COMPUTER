@@ -61,7 +61,7 @@ def _quoted(phrase: str, reply: str) -> bool:
     if not grams or _overlap(grams, reply) < QUOTE_MIN_OVERLAP:
         return False
     sentences = [s for s in SENTENCE_END.split(reply) if s.strip()]
-    source = max(sentences, key=lambda s: _overlap(grams, s))
+    source = max(sentences, key=lambda s: (_overlap(grams, s), not s.rstrip().endswith("?")))
     return not source.rstrip().endswith("?")
 
 
@@ -69,12 +69,16 @@ def _restates(phrase: str, teach: List[str]) -> bool:
     grams = _bigrams(RECENT_WORDS.sub("", phrase))
     if not grams:
         return True
-    return _overlap(grams, " ".join(teach)) >= RESTATE_MIN_OVERLAP
+    matches = [grams & _bigrams(utterance) for utterance in teach]
+    supported = set().union(*matches)
+    return len(supported) / len(grams) >= RESTATE_MIN_OVERLAP and supported in matches
 
 
 def judge_reply(llm, teach: List[str], ask: str, reply: str) -> List[str]:
     content = JUDGE_PROMPT.format(teach=_bullets(teach), ask=ask, reply=reply)
     raw = _ask(llm, content, JUDGE_GRAMMAR, 120)
+    if not raw:
+        raise ValueError("Empty judge response")
     if raw == "없음":
         return []
     phrases = [re.sub(r"^- ", "", line).strip() for line in raw.splitlines() if line.strip()]
