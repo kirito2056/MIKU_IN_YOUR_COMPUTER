@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { FEET_FROM_BOTTOM, HEAD_FROM_BOTTOM, Scene3D } from './components/Scene3D'
+import { FEET_FROM_BOTTOM, HEAD_FROM_BOTTOM, SEAT_FROM_BOTTOM, Scene3D } from './components/Scene3D'
 import { ChatPanel } from './components/ChatPanel'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { usePerchTarget } from './hooks/usePerchTarget'
@@ -108,7 +108,7 @@ function perchBox(target: PerchTarget, viewportHeight: number): Box {
   const span = target.right - target.left
   const anchor = target.left + span * PERCH_ANCHOR
   const centerX = Math.min(Math.max(anchor, target.left + PERCH_EDGE_MARGIN), target.right - PERCH_EDGE_MARGIN)
-  return { left: centerX - width / 2, top: target.top + height * FEET_FROM_BOTTOM - height, width, height }
+  return { left: centerX - width / 2, top: target.top + height * SEAT_FROM_BOTTOM - height, width, height }
 }
 
 function perchSpot(target: PerchTarget | null, viewportHeight: number): PerchTarget | null {

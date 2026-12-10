@@ -3,6 +3,7 @@ import { MikuModel } from './MikuModel'
 
 export const FEET_FROM_BOTTOM = 0.03
 export const HEAD_FROM_BOTTOM = 0.72
+export const SEAT_FROM_BOTTOM = 0.31
 
 const CAMERA_Y = 0.25
 const CAMERA_Z = 2.2

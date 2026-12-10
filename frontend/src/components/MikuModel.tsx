@@ -18,6 +18,8 @@ import type { VRM } from '@pixiv/three-vrm'
 import * as THREE from 'three'
 import { useAvatarStore } from '../stores/avatarStore'
 import { MOTIONS, pickMotion, type MotionGroup } from '../motions'
+import { CLIP_MOTIONS, buildMotionClip } from '../motionClips/build'
+import { ARM_DOWN_RAD, ARM_FORWARD_RAD, ELBOW_BEND_RAD, FINGERS, FINGER_JOINTS, THUMB_REST_CURL } from '../motionClips/rest'
 import { useReaction, type GazeAvert } from './reactionLayer'
 
 const ASSET_BASE = import.meta.env.BASE_URL
@@ -62,26 +64,55 @@ const DOZE_NOD_SEC = 5
 const DOZE_NOD_DROP = 0.85
 const DOZE_NECK_PITCH = 0.12
 const DOZE_SPINE_PITCH = 0.05
+const SIT_BLEND_SEC = 0.4
+const SIT_THIGH_RAD = THREE.MathUtils.degToRad(70)
+const SIT_KNEE_RAD = THREE.MathUtils.degToRad(66)
+const SIT_SWING_RAD = 0.3
+const SIT_SWING_SEC = 1.8
+const SIT_YAW_RAD = THREE.MathUtils.degToRad(-35)
+const SIT_TWIST_BACK = 0.3
+const SKIRT_ROOT = /_(L|R)_Skirt(Front|Back|Side)0/
+type ThighVec = { out: number; knee: number; lap: number }
+const SKIRT_SEAT: Record<string, { root: ThighVec; directions: ThighVec[] }> = {
+  Front: {
+    root: { out: 0, knee: 0.025, lap: 0.1 },
+    directions: [
+      { out: 0.1, knee: 1, lap: -0.1 },
+      { out: 0.1, knee: 1, lap: -0.32 },
+    ],
+  },
+  Side: {
+    root: { out: 0.1, knee: 0, lap: 0.03 },
+    directions: [
+      { out: 0, knee: 1, lap: -0.45 },
+      { out: 0, knee: 1, lap: -0.7 },
+    ],
+  },
+  Back: {
+    root: { out: 0, knee: 0.04, lap: -0.085 },
+    directions: [
+      { out: 0.05, knee: 1, lap: 0 },
+      { out: 0.05, knee: 1, lap: 0.05 },
+    ],
+  },
+}
+const SIT_HIP_DROP = 0.65
+const UP = new THREE.Vector3(0, 1, 0)
+const LOWER_BODY = new Set<VRMHumanBoneName>([
+  VRMHumanBoneName.Hips,
+  VRMHumanBoneName.LeftUpperLeg,
+  VRMHumanBoneName.RightUpperLeg,
+  VRMHumanBoneName.LeftLowerLeg,
+  VRMHumanBoneName.RightLowerLeg,
+  VRMHumanBoneName.LeftFoot,
+  VRMHumanBoneName.RightFoot,
+  VRMHumanBoneName.LeftToes,
+  VRMHumanBoneName.RightToes,
+])
 
 type MotionRequest = { index: number; group: MotionGroup }
 
-const ARM_DOWN_RAD = THREE.MathUtils.degToRad(72)
-const ARM_FORWARD_RAD = THREE.MathUtils.degToRad(4)
-const ELBOW_BEND_RAD = THREE.MathUtils.degToRad(20)
-
 type BoneEuler = [number, number, number]
-
-const FINGERS = [
-  { name: 'Index', curl: 0.26 },
-  { name: 'Middle', curl: 0.36 },
-  { name: 'Ring', curl: 0.47 },
-  { name: 'Little', curl: 0.57 },
-] as const
-const FINGER_JOINTS = [
-  { name: 'Proximal', scale: 1 },
-  { name: 'Intermediate', scale: 1.2 },
-  { name: 'Distal', scale: 0.8 },
-] as const
 
 function fingerEulers(wave: (period: number, phase?: number) => number) {
   const eulers: Partial<Record<VRMHumanBoneName, BoneEuler>> = {}
@@ -92,7 +123,7 @@ function fingerEulers(wave: (period: number, phase?: number) => number) {
         eulers[`${side}${finger.name}${joint.name}` as VRMHumanBoneName] = [0, 0, sign * curl * joint.scale]
       }
     })
-    const thumb = 0.16 + 0.04 * wave(4, phase + 0.3)
+    const thumb = THUMB_REST_CURL + 0.04 * wave(4, phase + 0.3)
     eulers[`${side}ThumbProximal` as VRMHumanBoneName] = [0, 0, sign * thumb]
     eulers[`${side}ThumbDistal` as VRMHumanBoneName] = [0, 0, sign * thumb]
   }
@@ -106,7 +137,12 @@ function dozeDroop(t: number) {
     : 1 - THREE.MathUtils.smoothstep((p - DOZE_NOD_DROP) / (1 - DOZE_NOD_DROP), 0, 1)
 }
 
-function idleEulers(t: number, doze: number, talk: number): Partial<Record<VRMHumanBoneName, BoneEuler>> {
+function idleEulers(
+  t: number,
+  doze: number,
+  talk: number,
+  sit: number,
+): Partial<Record<VRMHumanBoneName, BoneEuler>> {
   const wave = (period: number, phase = 0) => Math.sin((2 * Math.PI * t) / period + phase)
   const breath = wave(4)
   const sway = wave(7)
@@ -116,6 +152,7 @@ function idleEulers(t: number, doze: number, talk: number): Partial<Record<VRMHu
 
   return {
     ...fingerEulers(wave),
+    [VRMHumanBoneName.Hips]: [0, SIT_YAW_RAD * sit, 0],
     [VRMHumanBoneName.Spine]: [
       0.01 * breath + DOZE_SPINE_PITCH * doze,
       0.02 * drift + 0.02 * talk * wave(3.1, 0.5),
@@ -137,7 +174,97 @@ function idleEulers(t: number, doze: number, talk: number): Partial<Record<VRMHu
     [VRMHumanBoneName.RightLowerArm]: [0, ELBOW_BEND_RAD + 0.1 * wave(5, 2.6), 0],
     [VRMHumanBoneName.LeftHand]: [0.06 * wave(4.5, 1.5), 0, 0.08 * wave(5.5, 0.3)],
     [VRMHumanBoneName.RightHand]: [0.06 * wave(4.5, 3.1), 0, -0.08 * wave(5.5, 1.9)],
+    [VRMHumanBoneName.LeftUpperLeg]: [-SIT_THIGH_RAD * sit, 0, 0],
+    [VRMHumanBoneName.RightUpperLeg]: [-SIT_THIGH_RAD * sit, 0, 0],
+    [VRMHumanBoneName.LeftLowerLeg]: [(SIT_KNEE_RAD + SIT_SWING_RAD * wave(SIT_SWING_SEC)) * sit, 0, 0],
+    [VRMHumanBoneName.RightLowerLeg]: [(SIT_KNEE_RAD + SIT_SWING_RAD * wave(SIT_SWING_SEC, Math.PI)) * sit, 0, 0],
   }
+}
+
+type SkirtChain = {
+  root: THREE.Object3D
+  restPosition: THREE.Vector3
+  seatPosition: THREE.Vector3
+  leg: THREE.Object3D | null
+  joints: { bone: THREE.Object3D; seat: THREE.Quaternion }[]
+}
+
+function inThighFrame(v: ThighVec, outward: number) {
+  return new THREE.Vector3(outward * v.out, -v.knee, -v.lap)
+}
+
+function findSkirtChains(vrm: VRM): SkirtChain[] {
+  const chains: SkirtChain[] = []
+  vrm.scene.traverse((root) => {
+    const match = SKIRT_ROOT.exec(root.name)
+    if (!match) return
+    const [, side, kind] = match
+    const seat = SKIRT_SEAT[kind]
+    const outward = side === 'L' ? -1 : 1
+    const leg = vrm.humanoid.getRawBoneNode(
+      side === 'L' ? VRMHumanBoneName.LeftUpperLeg : VRMHumanBoneName.RightUpperLeg,
+    )
+    const joints: SkirtChain['joints'] = []
+    const reached = new THREE.Quaternion()
+    let bone: THREE.Object3D | undefined = root.children[0]
+    for (const direction of seat.directions) {
+      const child: THREE.Object3D | undefined = bone?.children[0]
+      if (!bone || !child) break
+      const goal = inThighFrame(direction, outward).normalize().applyQuaternion(reached.clone().invert())
+      const turn = new THREE.Quaternion().setFromUnitVectors(child.position.clone().normalize(), goal)
+      joints.push({ bone, seat: turn })
+      reached.multiply(turn)
+      bone = child
+    }
+    chains.push({
+      root,
+      restPosition: root.position.clone(),
+      seatPosition: inThighFrame(seat.root, outward),
+      leg: root.parent === leg ? null : leg,
+      joints,
+    })
+  })
+  return chains
+}
+
+function useSeatedSkirt(vrm: VRM | null, perchedRef: React.MutableRefObject<boolean>) {
+  const weight = useRef(0)
+  const chains = useRef<SkirtChain[]>([])
+  const temp = useRef({ position: new THREE.Vector3() })
+
+  useEffect(() => {
+    chains.current = vrm ? findSkirtChains(vrm) : []
+    weight.current = 0
+    return () => {
+      for (const { root, restPosition } of chains.current) {
+        root.position.copy(restPosition)
+        root.quaternion.identity()
+      }
+      chains.current = []
+    }
+  }, [vrm])
+
+  useFrame((_, delta) => {
+    const step = delta / SIT_BLEND_SEC
+    const next = perchedRef.current ? Math.min(1, weight.current + step) : Math.max(0, weight.current - step)
+    if (next === 0 && weight.current === 0) return
+    weight.current = next
+    const eased = THREE.MathUtils.smoothstep(next, 0, 1)
+    const { position } = temp.current
+    for (const { root, restPosition, seatPosition, leg, joints } of chains.current) {
+      if (leg) {
+        position.copy(seatPosition).applyQuaternion(leg.quaternion).add(leg.position)
+        root.position.lerpVectors(restPosition, position, eased)
+        root.quaternion.identity().slerp(leg.quaternion, eased)
+      } else {
+        root.position.lerpVectors(restPosition, seatPosition, eased)
+      }
+      for (const { bone, seat } of joints) {
+        bone.quaternion.slerp(seat, eased)
+        bone.updateMatrix()
+      }
+    }
+  })
 }
 
 function useDoze() {
@@ -159,8 +286,11 @@ function useIdleBlend(
   mixerRef: React.MutableRefObject<THREE.AnimationMixer | null>,
   currentActionRef: React.MutableRefObject<THREE.AnimationAction | null>,
   dozeRef: React.MutableRefObject<number>,
+  perchedRef: React.MutableRefObject<boolean>,
 ) {
   const time = useRef(0)
+  const sit = useRef(0)
+  const thighLength = useRef(0)
   const blend = useRef(0)
   const blendTarget = useRef(0)
   const hipsRest = useRef<THREE.Vector3 | null>(null)
@@ -173,13 +303,18 @@ function useIdleBlend(
     idle: new THREE.Quaternion(),
     motion: new THREE.Quaternion(),
     position: new THREE.Vector3(),
+    seat: new THREE.Vector3(),
+    twist: new THREE.Quaternion(),
   })
 
   useFrame((_, delta) => {
     const humanoid = vrm?.humanoid
     if (!humanoid) return
     const hips = humanoid.getNormalizedBoneNode(VRMHumanBoneName.Hips)
-    if (hips && !hipsRest.current) hipsRest.current = hips.position.clone()
+    if (hips && !hipsRest.current) {
+      hipsRest.current = hips.position.clone()
+      thighLength.current = humanoid.getNormalizedBoneNode(VRMHumanBoneName.LeftLowerLeg)?.position.length() ?? 0
+    }
 
     const mixer = mixerRef.current
     const action = currentActionRef.current
@@ -211,8 +346,12 @@ function useIdleBlend(
     const vrm0 = vrm.meta.metaVersion === '0'
     const speaking = useAvatarStore.getState().isSpeaking ? 1 : 0
     talk.current += (speaking - talk.current) * (1 - Math.exp(-delta * TALK_SWAY_RATE))
-    const idle = idleEulers(time.current, THREE.MathUtils.smoothstep(dozeRef.current, 0, 1), talk.current)
-    const { euler, idle: idleQuat, motion: motionQuat, position } = temp.current
+    const sitStep = delta / SIT_BLEND_SEC
+    sit.current = perchedRef.current ? Math.min(1, sit.current + sitStep) : Math.max(0, sit.current - sitStep)
+    const seated = THREE.MathUtils.smoothstep(sit.current, 0, 1)
+    const lowerW = w * (1 - seated)
+    const idle = idleEulers(time.current, THREE.MathUtils.smoothstep(dozeRef.current, 0, 1), talk.current, seated)
+    const { euler, idle: idleQuat, motion: motionQuat, position, twist } = temp.current
     for (const name of VRMHumanBoneList) {
       const node = humanoid.getNormalizedBoneNode(name)
       if (!node) continue
@@ -226,12 +365,18 @@ function useIdleBlend(
       } else {
         idleQuat.identity()
       }
-      if (w <= 0) node.quaternion.copy(idleQuat)
-      else node.quaternion.slerpQuaternions(idleQuat, motionQuat.copy(node.quaternion), w)
+      const boneW = LOWER_BODY.has(name) ? lowerW : w
+      if (boneW <= 0) node.quaternion.copy(idleQuat)
+      else node.quaternion.slerpQuaternions(idleQuat, motionQuat.copy(node.quaternion), boneW)
+      if (seated > 0 && (name === VRMHumanBoneName.Spine || name === VRMHumanBoneName.Chest)) {
+        node.quaternion.premultiply(twist.setFromAxisAngle(UP, -SIT_YAW_RAD * SIT_TWIST_BACK * seated))
+      }
     }
     if (hips && hipsRest.current) {
-      if (w <= 0) hips.position.copy(hipsRest.current)
-      else hips.position.lerpVectors(hipsRest.current, position.copy(hips.position), w)
+      const seat = temp.current.seat.copy(hipsRest.current)
+      seat.y -= thighLength.current * (SIT_HIP_DROP - Math.cos(SIT_THIGH_RAD)) * seated
+      if (lowerW <= 0) hips.position.copy(seat)
+      else hips.position.lerpVectors(seat, position.copy(hips.position), lowerW)
     }
 
     const head = humanoid.getNormalizedBoneNode(VRMHumanBoneName.Head)
@@ -467,8 +612,8 @@ export function MikuModel({
   const gazeRef = useRef<GazeAvert>({ weight: 0, side: 0, down: 0 })
   const lookAtTarget = useLookAtTarget(vrm ?? null, perched, gazeRef)
   useEyeSaccade(vrm ?? null)
-  const blendTarget = useIdleBlend(vrm ?? null, mixerRef, currentActionRef, dozeRef)
-  useReaction(vrm ?? null, gazeRef)
+  const blendTarget = useIdleBlend(vrm ?? null, mixerRef, currentActionRef, dozeRef, perchedRef)
+  useReaction(vrm ?? null, gazeRef, perchedRef)
 
   const clearRestTimer = () => {
     if (restTimer.current) clearTimeout(restTimer.current)
@@ -477,7 +622,7 @@ export function MikuModel({
 
   const requestMotion = (group: MotionGroup) => {
     clearRestTimer()
-    setRequest((prev) => ({ index: pickMotion(group, perchedRef.current, prev?.index ?? null), group }))
+    setRequest((prev) => ({ index: pickMotion(group, prev?.index ?? null), group }))
   }
 
   const scheduleRest = () => {
@@ -485,7 +630,7 @@ export function MikuModel({
     const restSec = REST_MIN_SEC + Math.random() * (REST_MAX_SEC - REST_MIN_SEC)
     restTimer.current = setTimeout(() => {
       const { drowsy, isSpeaking } = useAvatarStore.getState()
-      if (drowsy || isSpeaking) scheduleRest()
+      if (drowsy || isSpeaking || perchedRef.current) scheduleRest()
       else requestMotion('idle')
     }, restSec * 1000)
   }
@@ -531,7 +676,7 @@ export function MikuModel({
     prevMotionBoost.current = motionBoost
     const { speakingMotion } = useAvatarStore.getState()
     const index = MOTIONS.findIndex((motion) => motion.name === speakingMotion)
-    if (index < 0 || (perchedRef.current && !MOTIONS[index].inPlace)) {
+    if (index < 0 || perchedRef.current) {
       settle()
       return
     }
@@ -540,10 +685,7 @@ export function MikuModel({
   }, [motionBoost])
 
   useEffect(() => {
-    if (request && perched && currentActionRef.current && !MOTIONS[request.index].inPlace) {
-      if (request.group === 'talk') settle()
-      else requestMotion(request.group)
-    }
+    if (request && perched && currentActionRef.current) settle()
   }, [perched, request])
 
   useEffect(() => {
@@ -563,20 +705,29 @@ export function MikuModel({
       requestMotion(group)
     }
 
-    const motionPath = `${ASSET_BASE}motions/${motion.file}`
-    const cached = animationCache.current.get(motionPath)
-    const animationPromise = cached
-      ? Promise.resolve(cached)
-      : loadVRMAnimation(motionPath).then((animation) => {
-          animationCache.current.set(motionPath, animation)
-          return animation
-        })
+    const loadClip = async () => {
+      if (!motion.file) {
+        const clipMotion = CLIP_MOTIONS[motion.name]
+        if (!clipMotion) throw new Error(`코드 모션 없음: ${motion.name}`)
+        return buildMotionClip(motion.name, clipMotion, vrm)
+      }
+      const motionPath = `${ASSET_BASE}motions/${motion.file}`
+      let animation = animationCache.current.get(motionPath)
+      if (!animation) {
+        animation = await loadVRMAnimation(motionPath)
+        animationCache.current.set(motionPath, animation)
+      }
+      return createVRMAnimationClip(animation, vrm)
+    }
 
-    animationPromise.then(
-      (animation) => {
+    loadClip().then(
+      (clip) => {
         if (cancelled) return
+        if (perchedRef.current) {
+          settle()
+          return
+        }
         try {
-          const clip = createVRMAnimationClip(animation, vrm)
 
           if (!mixerRef.current) {
             mixerRef.current = new THREE.AnimationMixer(vrm.scene)
@@ -612,7 +763,7 @@ export function MikuModel({
       },
       (err) => {
         if (cancelled) return
-        console.error('[VRMA] 로드 실패:', motion.file, err)
+        console.error('[VRMA] 로드 실패:', motion.name, err)
         handleMotionFailure()
       },
     )
@@ -645,6 +796,7 @@ export function MikuModel({
   useFrame((_, delta) => {
     vrmRef.current?.update(delta)
   })
+  useSeatedSkirt(vrm ?? null, perchedRef)
 
   return gltf.scene ? <primitive object={gltf.scene} /> : null
 }

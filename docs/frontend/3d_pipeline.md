@@ -7,7 +7,7 @@ Blender에서 제작된 모델을 VRM으로 변환하고, React(Three.js)에서 
 ## 2. Tools Required
 -   **Blender 4.x**: 모델링 및 리깅 수정.
 -   **VRM Add-on for Blender**: VRM 포맷 내보내기용 플러그인.
--   **VRMA 모션**: 애니메이션 소스 (`frontend/public/motions/VRMA_01~07.vrma`). Mixamo FBX는 아래 §4처럼 VRMA로 변환해야 쓸 수 있다.
+-   **VRMA 모션**: 애니메이션 소스 (`frontend/public/motions/VRMA_02·03·05.vrma`). Mixamo FBX는 아래 §4처럼 VRMA로 변환해야 쓸 수 있다.
 
 ## 3. Workflow Steps
 
