@@ -30,7 +30,6 @@ export async function playOggFromBase64Chunks(chunks: string[]): Promise<void> {
     offset += part.length
   }
 
-  const blob = new Blob([merged], { type: 'audio/ogg' })
   const ctx = new AudioContext()
   const avatar = useAvatarStore.getState()
 
@@ -38,6 +37,9 @@ export async function playOggFromBase64Chunks(chunks: string[]): Promise<void> {
   let stopped = false
   let source: AudioBufferSourceNode | null = null
   let resolveEnded: (() => void) | null = null
+  const ended = new Promise<void>((resolve) => {
+    resolveEnded = resolve
+  })
 
   const stop = () => {
     stopped = true
@@ -50,9 +52,10 @@ export async function playOggFromBase64Chunks(chunks: string[]): Promise<void> {
   stopCurrent = stop
 
   try {
-    const arrayBuffer = await blob.arrayBuffer()
-    const audioBuffer = await ctx.decodeAudioData(arrayBuffer)
+    await Promise.resolve()
     if (stopped) return
+    const audioBuffer = await Promise.race([ctx.decodeAudioData(merged.buffer), ended])
+    if (!audioBuffer || stopped) return
 
     const analyser = ctx.createAnalyser()
     analyser.fftSize = 2048
@@ -68,9 +71,6 @@ export async function playOggFromBase64Chunks(chunks: string[]): Promise<void> {
       rafId = requestAnimationFrame(tick)
     }
 
-    const ended = new Promise<void>((resolve) => {
-      resolveEnded = resolve
-    })
     source.onended = () => resolveEnded?.()
 
     avatar.setSpeaking(true)

@@ -29,16 +29,18 @@ export function computeLipSync(analyser: AnalyserNode): LipSyncShape {
     weighted += i * freqData[i]
     total += freqData[i]
   }
-  const centroid = total > 0 ? weighted / total / freqData.length : 0.35
+  const centroidHz = total > 0
+    ? (weighted / total) * analyser.context.sampleRate / analyser.fftSize
+    : 8400
 
   const shape: LipSyncShape = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 }
 
-  if (centroid < 0.28) {
+  if (centroidHz < 6720) {
     shape.oh = volume * 0.85
     shape.ou = volume * 0.45
-  } else if (centroid < 0.48) {
+  } else if (centroidHz < 11520) {
     shape.aa = volume
-  } else if (centroid < 0.62) {
+  } else if (centroidHz < 14880) {
     shape.ee = volume * 0.75
     shape.ih = volume * 0.35
   } else {
