@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from starlette.concurrency import iterate_in_threadpool
 
 from schemas.chat import ChatRequest, ChatResponse
+from schemas.tts import TTSRequest
 from services.idle_service import (
     ActivitySample,
     IdlePolicy,
@@ -657,6 +658,11 @@ async def _process_requests(session: WsSession, requests: asyncio.Queue) -> None
                 text = data.get("text")
                 if not isinstance(text, str) or not text.strip():
                     await reply.send_json({"type": "error", "message": "텍스트가 비어있습니다."})
+                    continue
+                try:
+                    text = TTSRequest(text=text).text
+                except ValidationError as e:
+                    await reply.send_json({"type": "error", "message": f"잘못된 요청 파라미터: {e}"})
                     continue
                 await _stream_tts_over_ws(reply, text.strip(), strip_stage_directions=False)
             except WebSocketDisconnect:

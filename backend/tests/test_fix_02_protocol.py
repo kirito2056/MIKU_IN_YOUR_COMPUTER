@@ -138,6 +138,21 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             websocket.send({"type": "ping"})
             self.assertEqual(await websocket.until("pong"), [{"type": "pong"}])
 
+    async def test_tts_text_over_limit_is_rejected_before_synthesis(self):
+        async def audio(websocket, text, **kwargs):
+            await websocket.send_json({"type": "audio_end"})
+
+        with mock.patch.object(chat, "_stream_tts_over_ws", side_effect=audio) as synthesize:
+            websocket, _ = await self.start()
+            websocket.send({"type": "tts", "text": "가" * 2001, "request_id": "long"})
+            error = (await websocket.until("error"))[-1]
+            self.assertEqual(error["request_id"], "long")
+            self.assertIn("잘못된 요청 파라미터", error["message"])
+            websocket.send({"type": "tts", "text": "가" * 2000, "request_id": "limit"})
+            self.assertEqual(await websocket.until("audio_end"), [{"type": "audio_end", "request_id": "limit"}])
+        synthesize.assert_awaited_once()
+        self.assertEqual(synthesize.await_args.args[1], "가" * 2000)
+
     async def test_legacy_chat_frames_keep_existing_shape(self):
         websocket, _ = await self.start(FakeLlm())
         websocket.send({"type": "chat", "message": "안녕", "use_vision": False})
