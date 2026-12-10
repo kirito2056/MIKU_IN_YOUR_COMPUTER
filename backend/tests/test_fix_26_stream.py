@@ -113,3 +113,30 @@ def test_empty_audio_fails_without_overwriting(stream_script, monkeypatch, tmp_p
     )
     assert result == 1
     assert output.read_bytes() == b"existing"
+
+
+@pytest.mark.parametrize("pair_args", [["--ref", "cli.wav"], ["--prompt-text", "cli prompt"]])
+def test_cli_reference_requires_both_audio_and_transcript(stream_script, monkeypatch, tmp_path, pair_args):
+    monkeypatch.setenv("TTS_REF_WAV_PATH", str(tmp_path / "environment.wav"))
+    monkeypatch.setenv("TTS_PROMPT_TEXT", "environment prompt")
+    monkeypatch.setattr(stream_script.TTSService, "synthesize_stream", lambda *args: iter([b"audio"]))
+    monkeypatch.setattr(sys, "argv", ["test_tts_stream.py", *pair_args, "--output", str(tmp_path / "speech.wav")])
+    with pytest.raises(SystemExit) as exited:
+        stream_script.main()
+    assert exited.value.code == 2
+    assert not (tmp_path / "speech.wav").exists()
+
+
+def test_reference_override_does_not_borrow_environment_transcript(stream_script, monkeypatch, tmp_path):
+    from services import expression_service, tts_service
+
+    monkeypatch.setattr(tts_service, "SLICED_LIST", tmp_path / "missing.list")
+    monkeypatch.setattr(expression_service, "load_emotions", lambda *args, **kwargs: ({}, {}))
+    (tmp_path / "environment.wav").write_bytes(b"RIFF")
+    (tmp_path / "cli.wav").write_bytes(b"RIFF")
+    monkeypatch.setenv("TTS_REF_WAV_PATH", str(tmp_path / "environment.wav"))
+    monkeypatch.setenv("TTS_PROMPT_TEXT", "environment prompt")
+    monkeypatch.setattr(stream_script.TTSService, "synthesize_stream", lambda *args: iter([b"audio"]))
+    result = stream_script.test_tts("hello", ref_path=str(tmp_path / "cli.wav"), output_file=str(tmp_path / "speech.wav"))
+    assert result == 1
+    assert not (tmp_path / "speech.wav").exists()

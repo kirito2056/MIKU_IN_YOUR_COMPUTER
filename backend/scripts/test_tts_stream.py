@@ -22,15 +22,14 @@ def test_tts(
     service = TTSService.from_env()
     if base_url is not None:
         service.base_url = base_url.rstrip("/")
-    if ref_path is not None:
+    if ref_path is not None or prompt_text is not None:
         service.ref_wav_path = ref_path
-    if prompt_text is not None:
         service.prompt_text = prompt_text
     if text_language is not None:
         service.text_language = text_language
 
     if not service.is_configured():
-        print("⚠️ 참조 음원을 찾을 수 없습니다. voice/datasets/asr/sliced.list 확인")
+        print("⚠️ 참조 음원을 찾을 수 없습니다. TTS_REF_WAV_PATH·TTS_PROMPT_TEXT 또는 voice/datasets/asr/sliced.list 확인")
         return 1
 
     ref_path_resolved, _ = service.resolve_ref()
@@ -69,7 +68,7 @@ def test_tts(
 
     except TTSServiceError as e:
         print(f"❌ 오류: {e}")
-        print("   API 서버가 실행 중인지 확인하세요. (python api.py ...)")
+        print("   API 서버가 실행 중인지 확인하세요. (backend/scripts/sovits_v3_api.py)")
         return 1
 
 
@@ -77,11 +76,9 @@ def main():
     parser = argparse.ArgumentParser(
         description="TTS 스트리밍 테스트",
         epilog=(
-            "GPT-SoVITS API 서버를 먼저 실행해야 한다 (backend/models/GPT-SoVITS-v3 에서): "
-            "python api.py -s SoVITS_weights_v3/MIKU_e3_s117_l32.pth -g GPT_weights_v3/MIKU-e15.ckpt "
-            "-dr <참조 wav 경로> -dt <참조 텍스트> -dl ja -sm normal -mt ogg  "
-            "(참조 음원은 voice/datasets/asr/sliced.list 의 한 줄을 쓰면 된다. "
-            "-sm normal = 스트리밍, -sm close = wav 전체)"
+            "GPT-SoVITS v3 API 서버를 먼저 실행해야 한다: "
+            "backend/models/GPT-SoVITS-v3/venv 의 python으로 backend/scripts/sovits_v3_api.py 실행. "
+            "참조 음원은 -r·-pt, TTS_REF_WAV_PATH·TTS_PROMPT_TEXT, voice/datasets/asr/sliced.list 순으로 고른다."
         ),
     )
     parser.add_argument(
@@ -92,10 +89,12 @@ def main():
     parser.add_argument("-u", "--url", help="API Base URL")
     parser.add_argument("--no-stream", action="store_true", help="스트리밍 비활성화 (wav 전체)")
     parser.add_argument("-o", "--output", help="출력 파일 경로")
-    parser.add_argument("-r", "--ref", help="참조 오디오 경로 (기본: sliced.list 첫 줄)")
-    parser.add_argument("-pt", "--prompt-text", help="참조 오디오 텍스트")
+    parser.add_argument("-r", "--ref", help="참조 오디오 경로 (-pt와 함께 지정, 기본: 백엔드 TTS 설정)")
+    parser.add_argument("-pt", "--prompt-text", help="참조 오디오 전사문 (-r과 함께 지정)")
     parser.add_argument("--text-language", help="합성 언어 (기본 인사: ja, 입력 텍스트: TTS_TEXT_LANGUAGE 또는 ko)")
     args = parser.parse_args()
+    if (args.ref is None) != (args.prompt_text is None):
+        parser.error("-r와 -pt는 함께 지정해야 합니다.")
 
     return test_tts(
         text=args.text if args.text is not None else "こんにちは、初音ミクです。よろしくね。",

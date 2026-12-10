@@ -26,7 +26,7 @@ async def tts_synthesize(request: Request, body: TTSRequest):
     if tts_service is None or not await asyncio.to_thread(tts_service.is_configured):
         raise HTTPException(
             status_code=503,
-            detail="TTS가 설정되지 않았습니다. TTS_REF_WAV_PATH 또는 sliced.list 확인.",
+            detail="TTS가 설정되지 않았습니다. TTS_REF_WAV_PATH·TTS_PROMPT_TEXT 쌍 또는 sliced.list 확인.",
         )
 
     stream = tts_service.synthesize_stream(body.text)
