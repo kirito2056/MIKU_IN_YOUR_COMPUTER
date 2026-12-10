@@ -15,7 +15,7 @@ export type ConnectionStatus =
   | 'disconnected'
   | 'error'
 
-type ServerMessage =
+type ServerMessage = { request_id?: number } & (
   | { type: 'request_start' | 'request_end'; request_id: number }
   | { type: 'response'; message: string }
   | { type: 'stream_start' }
@@ -31,6 +31,7 @@ type ServerMessage =
   | { type: 'proactive_start'; trigger: string }
   | { type: 'proactive_end' }
   | { type: 'activity'; state: 'active' | 'focused' | 'away' | 'unknown' }
+)
 
 type ChatWebSocketOptions = {
   onProactiveMessage?: (message: string, trigger: string) => void
@@ -146,7 +147,6 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
 
     ws.onopen = () => {
       if (unmounted.current || wsRef.current !== ws) return
-      reconnectAttempts.current = 0
       lastServerError.current = null
       responseRequestId.current = null
       requestMarkersObserved.current = false
@@ -169,6 +169,7 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
         return
       }
 
+      if (data.type !== 'error') reconnectAttempts.current = 0
       if (data.type === 'pong') return
       if (data.type === 'activity') {
         useAvatarStore.getState().setDrowsy(data.state === 'away')
@@ -213,10 +214,15 @@ export function useChatWebSocket(options?: ChatWebSocketOptions) {
       }
 
       const turn = turnRef.current
+      const requestId = data.request_id ?? responseRequestId.current
+      if (data.type === 'error' && requestId !== null && requestId !== turn?.requestId) {
+        console.warn('[채팅 후처리]', data.message)
+        return
+      }
       if (
         proactiveTrigger === null &&
-        responseRequestId.current !== null &&
-        responseRequestId.current !== (turn?.requestId ?? completedRequestId.current)
+        requestId !== null &&
+        requestId !== (turn?.requestId ?? completedRequestId.current)
       ) return
       if (turn) armTurnTimeout()
 
