@@ -1,5 +1,6 @@
 import threading
 import unittest
+from concurrent.futures import Future
 from unittest import mock
 
 from services.memory_service import Conversation, MemoryService
@@ -11,6 +12,7 @@ def bare_service():
     service._db_lock = threading.Lock()
     service._conv_lock = threading.Lock()
     service._conversations = set()
+    service._close_future = None
     service._closing = False
     service._shutdown = False
     service._conn = mock.Mock()
@@ -38,28 +40,34 @@ class StoreTurnsTest(unittest.TestCase):
         embedder = mock.Mock()
         embedder.embed_document.side_effect = RuntimeError("임베딩 서버 다운")
         params = self.stored_params(embedder)
-        self.assertEqual((params[2], params[3], params[7]), ("안녕", None, "응"))
+        self.assertEqual((params[2], params[3], params[8]), ("안녕", None, "응"))
 
 
 class CloseTest(unittest.TestCase):
-    def closed_service(self, conversation_closed):
+    def closing_service(self):
         service = bare_service()
         conversation = mock.Mock(session_id="session-1")
-        conversation.close.side_effect = [conversation_closed, True]
+        conversation._begin_close.return_value = Future()
         service._conversations.add(conversation)
-        with mock.patch("builtins.print"):
-            service.close(timeout=0)
-        return service
+        return service, conversation
 
     def test_closes_db_after_every_conversation_closed(self):
-        service = self.closed_service(True)
+        service, conversation = self.closing_service()
+        conversation._begin_close.return_value.set_result(True)
+        self.assertTrue(service.close(timeout=5))
         service._conn.close.assert_called_once()
         self.assertTrue(service._shutdown)
 
     def test_waits_for_timed_out_conversation_before_closing_db(self):
-        service = self.closed_service(False)
-        conversation = next(iter(service._conversations))
-        self.assertEqual(conversation.close.call_args_list, [mock.call(None, timeout=0), mock.call(None)])
+        service, conversation = self.closing_service()
+        with mock.patch("builtins.print"):
+            self.assertFalse(service.close(timeout=0))
+        self.assertFalse(service._close_future.done())
+        service._conn.close.assert_not_called()
+        self.assertFalse(service._shutdown)
+        conversation._begin_close.return_value.set_result(True)
+        self.assertTrue(service._close_future.result(timeout=5))
+        conversation._begin_close.assert_called_once_with(None)
         service._conn.close.assert_called_once()
         self.assertTrue(service._shutdown)
         service._pool.shutdown.assert_called_once_with(wait=True)
@@ -86,27 +94,25 @@ class CloseTest(unittest.TestCase):
         conversation.after_exchange("다음 발화", "다음 답변", llm_service)
         self.assertTrue(extracting.wait(1))
 
-        shutdown_worker = conversation._worker.shutdown
+        begin_close = conversation._begin_close
 
-        def drain_worker(*args, **kwargs):
+        def disconnect(*args):
+            closing = begin_close(*args)
             disconnecting.set()
-            shutdown_worker(*args, **kwargs)
+            return closing
 
-        conversation._worker.shutdown = drain_worker
+        conversation._begin_close = disconnect
         disconnect_thread = threading.Thread(target=conversation.close, args=(llm_service,))
         disconnect_thread.start()
         self.assertTrue(disconnecting.wait(1))
-        shutdown_thread = threading.Thread(target=service.close, args=(llm_service, 0))
-        shutdown_thread.start()
         try:
-            shutdown_thread.join(0.05)
-            self.assertTrue(shutdown_thread.is_alive())
+            self.assertFalse(service.close(llm_service, 0))
+            self.assertFalse(service._close_future.done())
             service._conn.close.assert_not_called()
         finally:
             release.set()
             disconnect_thread.join(2)
-            shutdown_thread.join(2)
-        self.assertFalse(shutdown_thread.is_alive())
+        self.assertTrue(service._close_future.result(timeout=2))
         self.assertEqual(service.store_turns.call_count, 2)
         service.summarize_and_store.assert_called_once()
         service._conn.close.assert_called_once()
