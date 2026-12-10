@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build && tsc -p electron",
-    "serve": "vite preview",
+    "serve": "vite preview --port 5173 --strictPort",
     "electron:start": "electron .",
     "electron:dev": "electron . --miku-dev"
   },

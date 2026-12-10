@@ -7,4 +7,4 @@ export const BACKEND_WS_URL =
 export const WS_RECONNECT_BASE_MS = 1000
 export const WS_RECONNECT_MAX_MS = 30000
 export const WS_KEEPALIVE_MS = 25000
-export const WS_REQUEST_IDLE_TIMEOUT_MS = 120000
+export const WS_REQUEST_IDLE_TIMEOUT_MS = 310000
