@@ -1,8 +1,11 @@
+import json
 import os
 import unittest
+from datetime import datetime
 from unittest import mock
 
-from fastapi import FastAPI
+import anyio
+from fastapi import FastAPI, WebSocketDisconnect
 from fastapi.testclient import TestClient
 
 from routers import chat, idle
@@ -39,20 +42,55 @@ def make_client(llm: FakeLlm) -> TestClient:
     return TestClient(app)
 
 
-def receive_until(ws, last_type):
-    received = []
-    while True:
-        msg = ws.receive_json()
-        received.append(msg)
-        if msg["type"] == last_type:
-            return received
+def receive_until(ws, last_type, timeout=5.0, stop_on_error=True):
+    async def collect():
+        received = []
+        with anyio.fail_after(timeout):
+            while True:
+                frame = await ws._send_rx.receive()
+                ws._raise_on_close(frame)
+                msg = json.loads(frame["text"])
+                received.append(msg)
+                if msg["type"] == last_type:
+                    return received
+                if stop_on_error and msg["type"] == "error":
+                    raise AssertionError(f"Waiting for {last_type}, received {msg}")
+
+    try:
+        return ws.portal.call(collect)
+    except TimeoutError as exc:
+        raise AssertionError(f"Timed out waiting for {last_type}") from exc
 
 
 class IdleWebSocketTest(unittest.TestCase):
     def setUp(self):
-        env = mock.patch.dict(os.environ, {"IDLE_ACTIVITY": "false"})
+        env = mock.patch.dict(os.environ, {"IDLE_ENABLED": "true", "IDLE_ACTIVITY": "false"})
         env.start()
         self.addCleanup(env.stop)
+
+    def test_receive_until_stops_on_chat_error(self):
+        with make_client(FakeLlm()) as client:
+            with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
+                ws.send_json({"type": "chat", "message": ""})
+                with self.assertRaisesRegex(AssertionError, "메시지가 비어있습니다"):
+                    receive_until(ws, "stream_end")
+
+    def test_receive_until_times_out_on_silent_connection(self):
+        with make_client(FakeLlm()) as client:
+            with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
+                with self.assertRaisesRegex(AssertionError, "Timed out waiting for pong"):
+                    receive_until(ws, "pong", timeout=0.05)
+                ws.send_json({"type": "ping"})
+                self.assertEqual(receive_until(ws, "pong"), [{"type": "pong"}])
+
+    def test_missing_or_disallowed_origin_rejected(self):
+        with make_client(FakeLlm()) as client:
+            for headers in ({}, {"origin": "https://untrusted.example"}):
+                with self.subTest(headers=headers):
+                    with self.assertRaises(WebSocketDisconnect) as refused:
+                        with client.websocket_connect("/ws/chat", headers=headers):
+                            self.fail("WebSocket accepted with an unauthorized origin")
+                    self.assertEqual(refused.exception.code, 1008)
 
     def test_trigger_requires_client_header(self):
         with make_client(FakeLlm()) as client:
@@ -72,7 +110,7 @@ class IdleWebSocketTest(unittest.TestCase):
                             "use_memory": False, "request_id": request_id,
                         })
                     for request_id in (1, 2, 3):
-                        received = receive_until(ws, "request_end")
+                        received = receive_until(ws, "request_end", stop_on_error=False)
                         self.assertEqual(received[0], {"type": "request_start", "request_id": request_id})
                         self.assertEqual(received[-1], {"type": "request_end", "request_id": request_id})
                         self.assertEqual([msg["type"] for msg in received][-3:], [
@@ -84,7 +122,7 @@ class IdleWebSocketTest(unittest.TestCase):
             with make_client(FakeLlm()) as client:
                 with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
                     ws.send_json({"type": "chat", "message": "안녕", "request_id": 1})
-                    self.assertEqual(receive_until(ws, "request_end"), [
+                    self.assertEqual(receive_until(ws, "request_end", stop_on_error=False), [
                         {"type": "request_start", "request_id": 1},
                         {"type": "error", "message": "unexpected failure", "request_id": 1},
                         {"type": "request_end", "request_id": 1},
@@ -136,6 +174,29 @@ class IdleWebSocketTest(unittest.TestCase):
 
             self.assertEqual(client.get("/api/idle/state").json()["sessions"], [])
 
+    def test_idle_loop_sends_lunch_greeting(self):
+        policy = IdlePolicy(tick_s=0.02, activity_enabled=False)
+        clock = mock.Mock()
+        clock.now.return_value = datetime(2026, 1, 1, 11, 44)
+        with (
+            mock.patch.object(chat, "load_policy", return_value=policy),
+            mock.patch.object(chat, "get_idle_clock", return_value=clock),
+            make_client(FakeLlm()) as client,
+            client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws,
+        ):
+            ws.send_json({
+                "type": "chat", "message": "안녕", "with_tts": False, "use_memory": False, "request_id": 1,
+            })
+            self.assertIn("stream_end", [msg["type"] for msg in receive_until(ws, "request_end")])
+            clock.now.return_value = datetime(2026, 1, 1, 12, 0)
+
+            received = receive_until(ws, "proactive_end")
+            self.assertEqual(received[0], {"type": "proactive_start", "trigger": "lunch"})
+            self.assertEqual(
+                [msg["message"] for msg in received if msg["type"] == "stream_end"],
+                ["마스터, 밥은 먹었어?"],
+            )
+
 
 class ActivityWebSocketTest(unittest.TestCase):
     def setUp(self):
@@ -143,6 +204,7 @@ class ActivityWebSocketTest(unittest.TestCase):
         policy = IdlePolicy(activity_tick_s=0.02)
         patches = [
             mock.patch.object(chat, "load_policy", lambda: policy),
+            mock.patch.object(idle, "load_policy", lambda: policy),
             mock.patch.object(chat, "_memory_service_for", mock.AsyncMock(return_value=None)),
             mock.patch.object(
                 chat, "_activity_sample", lambda now: ActivitySample(now, self.input_idle, None)
@@ -156,13 +218,13 @@ class ActivityWebSocketTest(unittest.TestCase):
         llm = FakeLlm()
         with make_client(llm) as client:
             with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
-                self.assertEqual(ws.receive_json(), {"type": "activity", "state": "away"})
+                self.assertEqual(receive_until(ws, "activity"), [{"type": "activity", "state": "away"}])
                 state = client.get("/api/idle/state").json()["sessions"][0]
                 self.assertEqual(state["activity"]["mode"], "away")
                 self.assertEqual(state["blocked"], "away")
 
                 self.input_idle = 0.0
-                self.assertEqual(ws.receive_json(), {"type": "activity", "state": "active"})
+                self.assertEqual(receive_until(ws, "activity"), [{"type": "activity", "state": "active"}])
                 received = receive_until(ws, "proactive_end")
                 self.assertEqual(received[0], {"type": "proactive_start", "trigger": "return"})
                 self.assertIn("16분 동안 자리를 비웠다가", llm.calls[-1][-1]["content"])
@@ -179,10 +241,14 @@ class ActivityWebSocketTest(unittest.TestCase):
             res = client.post("/api/idle/activity", params={"state": "nap"}, headers=headers)
             self.assertEqual(res.status_code, 400)
             with client.websocket_connect("/ws/chat", headers={"origin": ORIGIN}) as ws:
-                self.assertEqual(ws.receive_json(), {"type": "activity", "state": "active"})
+                self.assertEqual(receive_until(ws, "activity"), [{"type": "activity", "state": "active"}])
+                res = client.post(
+                    "/api/idle/activity", params={"state": "away", "minutes": "-inf"}, headers=headers
+                )
+                self.assertIn(res.status_code, (400, 422))
                 res = client.post("/api/idle/activity", params={"state": "away"}, headers=headers)
                 self.assertEqual(res.json(), {"state": "away", "minutes": 30.0, "sessions": 1})
-                self.assertEqual(ws.receive_json(), {"type": "activity", "state": "away"})
+                self.assertEqual(receive_until(ws, "activity"), [{"type": "activity", "state": "away"}])
 
 
 if __name__ == "__main__":
