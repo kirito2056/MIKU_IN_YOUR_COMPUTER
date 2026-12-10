@@ -154,8 +154,8 @@ function watchPerchTarget(win: BrowserWindow) {
 
   const isCovered = (found: WindowRect, inset: number, span: number, scale: number, now: number) => {
     const feet = perchFeet?.id === found.id ? perchFeet : null;
-    const anchor = Math.max(span * PERCH_ANCHOR, PERCH_EDGE_MARGIN);
-    const center = inset + Math.min(anchor, span - PERCH_EDGE_MARGIN);
+    const margin = Math.min(PERCH_EDGE_MARGIN, span / 2);
+    const center = inset + Math.min(Math.max(span * PERCH_ANCHOR, margin), span - margin);
     const strip = feet && {
       left: found.left + Math.round((center - feet.halfWidth) * scale),
       right: found.left + Math.round((center + feet.halfWidth) * scale),

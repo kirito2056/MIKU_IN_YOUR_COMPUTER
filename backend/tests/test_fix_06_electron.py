@@ -163,6 +163,13 @@ function windowRect(left = 100, right = 1100, top = 500) {
     await poll();
     assert.equal(strips.at(-1).left, 1526 * scale);
     assert.equal(strips.at(-1).right, 1626 * scale);
+  } else if (scenario === 'narrow') {
+    foreground = windowRect(100, 200);
+    await poll();
+    feet(40, 60);
+    await poll();
+    assert.equal(strips.at(-1).left, 140);
+    assert.equal(strips.at(-1).right, 160);
   } else if (scenario === 'resize') {
     foreground = windowRect();
     await poll();
@@ -263,7 +270,7 @@ class ElectronRegressionTests(unittest.TestCase):
 
     def test_electron_regressions(self):
         scenarios = (
-            "origin", "handle4", "handle8", "clipping", "resize",
+            "origin", "handle4", "handle8", "clipping", "narrow", "resize",
             "null-debounce", "self-debounce", "self-closed", "monotonic",
             "negative-top", "retry", "retry-close", "renderer-gone",
         )
