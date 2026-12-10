@@ -39,14 +39,16 @@ def bootstrap(dev_db, monkeypatch, tmp_path):
 
     def fake_run(cmd, **kwargs):
         commands.append(cmd)
-        if cmd[:2] == ["docker", "inspect"]:
+        if cmd == ["docker", "compose", "ps", "-q", "postgres"]:
+            return subprocess.CompletedProcess(cmd, 0, "c0ffee\n", "")
+        if cmd == ["docker", "inspect", "c0ffee"]:
             return subprocess.CompletedProcess(cmd, 0, json.dumps([container]), "")
         if cmd[:3] == ["docker", "compose", "config"]:
             return subprocess.CompletedProcess(cmd, 0, json.dumps(config), "")
         if cmd[:3] == ["docker", "compose", "port"]:
             host_port = container["NetworkSettings"]["Ports"]["5432/tcp"][0]["HostPort"]
             return subprocess.CompletedProcess(cmd, 0, f"127.0.0.1:{host_port}\n", "")
-        if cmd[:2] == ["docker", "exec"]:
+        if cmd[:5] == ["docker", "compose", "exec", "-T", "postgres"]:
             return subprocess.CompletedProcess(cmd, 0, "12345\n", "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -105,20 +107,25 @@ def test_reset_removes_only_postgres_and_its_managed_volume(dev_db, bootstrap, m
     if not external:
         expected.append(["docker", "volume", "rm", "--force", "custom_project_miku_pgdata"])
     expected.append(["docker", "compose", "up", "-d", "postgres"])
+    expected.append(["docker", "compose", "ps", "-q", "postgres"])
     expected.append(["docker", "compose", "port", "postgres", "5432"])
     expected.append([
-        "docker", "exec", "miku-postgres", "psql", "-U", "miku", "-d", "miku",
+        "docker", "compose", "exec", "-T", "postgres", "psql", "-U", "miku", "-d", "miku",
         "-Atc", "SELECT system_identifier FROM pg_control_system()",
     ])
     assert [cmd for cmd in commands if cmd[0] == "docker" and cmd[1] != "inspect"] == expected
 
 
 def test_inspect_hang_obeys_healthcheck_deadline(dev_db, monkeypatch):
+    clock = [100.0]
     observed = []
-    monkeypatch.setattr(dev_db.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(dev_db.time, "monotonic", lambda: clock[0])
 
     def inspect_timeout(cmd, **kwargs):
         observed.append(kwargs["timeout"])
+        if cmd[:2] == ["docker", "compose"]:
+            clock[0] += 1.0
+            return subprocess.CompletedProcess(cmd, 0, "c0ffee\n", "")
         raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
 
     monkeypatch.setattr(dev_db.subprocess, "run", inspect_timeout)
@@ -126,7 +133,51 @@ def test_inspect_hang_obeys_healthcheck_deadline(dev_db, monkeypatch):
     with pytest.raises(RuntimeError, match="healthcheck timeout"):
         dev_db.wait_postgres_healthy(timeout_sec=3)
 
-    assert observed == [3.0]
+    assert observed == [3.0, 2.0]
+
+
+def test_compose_lookup_hang_obeys_healthcheck_deadline(dev_db, monkeypatch):
+    observed = []
+    monkeypatch.setattr(dev_db.time, "monotonic", lambda: 100.0)
+
+    def lookup_timeout(cmd, **kwargs):
+        observed.append(cmd)
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(dev_db.subprocess, "run", lookup_timeout)
+
+    with pytest.raises(RuntimeError, match="healthcheck timeout"):
+        dev_db.wait_postgres_healthy(timeout_sec=3)
+
+    assert observed == [["docker", "compose", "ps", "-q", "postgres"]]
+
+
+def test_healthcheck_finds_postgres_through_compose(dev_db, monkeypatch):
+    clock = [100.0]
+    commands = []
+    listed = iter(["", "c0ffee\n"])
+    container = {"State": {"Health": {"Status": "healthy"}}}
+    monkeypatch.setattr(dev_db.time, "monotonic", lambda: clock[0])
+
+    def fake_run(cmd, **kwargs):
+        commands.append(cmd)
+        if cmd[:2] == ["docker", "compose"]:
+            return subprocess.CompletedProcess(cmd, 0, next(listed), "")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps([container]), "")
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(dev_db.subprocess, "run", fake_run)
+    monkeypatch.setattr(dev_db.time, "sleep", sleep)
+
+    assert dev_db.wait_postgres_healthy() == container
+    assert commands == [
+        ["docker", "compose", "ps", "-q", "postgres"],
+        ["docker", "compose", "ps", "-q", "postgres"],
+        ["docker", "inspect", "c0ffee"],
+    ]
+    assert clock[0] == 102.0
 
 
 def test_poll_sleep_stays_within_healthcheck_deadline(dev_db, monkeypatch):
@@ -135,6 +186,8 @@ def test_poll_sleep_stays_within_healthcheck_deadline(dev_db, monkeypatch):
     monkeypatch.setattr(dev_db.time, "monotonic", lambda: clock[0])
 
     def pending_inspect(cmd, **kwargs):
+        if cmd[:2] == ["docker", "compose"]:
+            return subprocess.CompletedProcess(cmd, 0, "c0ffee\n", "")
         clock[0] += 0.75
         container = {"State": {"Health": {"Status": "starting"}}}
         return subprocess.CompletedProcess(cmd, 0, json.dumps([container]), "")

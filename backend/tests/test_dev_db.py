@@ -91,8 +91,9 @@ class MainTest(unittest.TestCase):
 
 class InstanceIdentityTest(unittest.TestCase):
     def test_reads_container_identity(self):
-        with mock.patch.object(dev_db.subprocess, "run", return_value=mock.Mock(stdout="12345\n")):
+        with mock.patch.object(dev_db.subprocess, "run", return_value=mock.Mock(stdout="12345\n")) as run:
             self.assertEqual(dev_db.postgres_identity(), "12345")
+        self.assertEqual(run.call_args.args[0][:5], ["docker", "compose", "exec", "-T", "postgres"])
 
     def test_rejects_invalid_container_identity(self):
         with mock.patch.object(dev_db.subprocess, "run", return_value=mock.Mock(stdout="")):

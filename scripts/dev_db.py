@@ -41,22 +41,37 @@ def reset_postgres() -> None:
         run(["docker", "volume", "rm", "--force", volume["name"]])
 
 
+def inspect_postgres(deadline: float) -> dict | None:
+    ps = subprocess.run(
+        ["docker", "compose", "ps", "-q", "postgres"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=deadline - time.monotonic(),
+    )
+    container_ids = ps.stdout.split()
+    if ps.returncode != 0 or not container_ids:
+        return None
+    proc = subprocess.run(
+        ["docker", "inspect", container_ids[0]],
+        cwd=ROOT,
+        capture_output=True,
+        timeout=deadline - time.monotonic(),
+    )
+    if proc.returncode != 0:
+        return None
+    return json.loads(proc.stdout)[0]
+
+
 def wait_postgres_healthy(timeout_sec: int = 90) -> dict:
     deadline = time.monotonic() + timeout_sec
-    while (remaining := deadline - time.monotonic()) > 0:
+    while time.monotonic() < deadline:
         try:
-            proc = subprocess.run(
-                ["docker", "inspect", "miku-postgres"],
-                cwd=ROOT,
-                capture_output=True,
-                timeout=remaining,
-            )
+            container = inspect_postgres(deadline)
         except subprocess.TimeoutExpired:
             break
-        if proc.returncode == 0:
-            container = json.loads(proc.stdout)[0]
-            if container["State"].get("Health", {}).get("Status") == "healthy":
-                return container
+        if container and container["State"].get("Health", {}).get("Status") == "healthy":
+            return container
         time.sleep(min(2, max(0, deadline - time.monotonic())))
     raise RuntimeError("postgres healthcheck timeout")
 
@@ -94,7 +109,7 @@ def targets_local_postgres(dsn: str, port: int) -> bool:
 def postgres_identity() -> str:
     proc = subprocess.run(
         [
-            "docker", "exec", "miku-postgres", "psql", "-U", "miku", "-d", "miku",
+            "docker", "compose", "exec", "-T", "postgres", "psql", "-U", "miku", "-d", "miku",
             "-Atc", "SELECT system_identifier FROM pg_control_system()",
         ],
         cwd=ROOT,
