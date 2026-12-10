@@ -86,7 +86,7 @@ class IdleWebSocketTest(unittest.TestCase):
                     ws.send_json({"type": "chat", "message": "안녕", "request_id": 1})
                     self.assertEqual(receive_until(ws, "request_end"), [
                         {"type": "request_start", "request_id": 1},
-                        {"type": "error", "message": "unexpected failure"},
+                        {"type": "error", "message": "unexpected failure", "request_id": 1},
                         {"type": "request_end", "request_id": 1},
                     ])
                     ws.send_json({"type": "ping"})
