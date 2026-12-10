@@ -1,6 +1,8 @@
 import {
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -20,6 +22,9 @@ type ChatPanelProps = {
   currentMotion?: string | null
 }
 
+const MAX_MESSAGE_LENGTH = 2000
+const MAX_HISTORY_MESSAGES = 200
+
 const STATUS_COLOR: Record<string, string> = {
   connected: '#4ade80',
   connecting: '#facc15',
@@ -31,14 +36,51 @@ function nextId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
+function ChatBubble({ role, content }: Pick<ChatMessage, 'role' | 'content'>) {
+  return (
+    <div
+      style={{
+        marginBottom: '10px',
+        textAlign: role === 'user' ? 'right' : 'left',
+      }}
+    >
+      <span
+        style={{
+          display: 'inline-block',
+          maxWidth: '92%',
+          padding: '8px 12px',
+          borderRadius: '12px',
+          fontSize: role === 'user' ? '18px' : '19px',
+          lineHeight: 1.45,
+          whiteSpace: 'pre-wrap',
+          wordBreak: 'break-word',
+          backgroundColor:
+            role === 'user'
+              ? 'rgba(0, 255, 255, 0.15)'
+              : role === 'error'
+                ? 'rgba(248, 113, 113, 0.2)'
+                : 'rgba(255, 255, 255, 0.08)',
+          color:
+            role === 'error' ? '#fca5a5' : role === 'user' ? '#e0ffff' : 'white',
+        }}
+      >
+        {content}
+      </span>
+    </div>
+  )
+}
+
+const MessageLog = memo(function MessageLog({ messages }: { messages: ChatMessage[] }) {
+  return (
+    <div role="log" aria-label="대화 기록" aria-live="polite" aria-relevant="additions">
+      {messages.map((message) => (
+        <ChatBubble key={message.id} role={message.role} content={message.content} />
+      ))}
+    </div>
+  )
+})
+
 export function ChatPanel({ currentMotion }: ChatPanelProps) {
-  const { status, statusMessage, sendMessage, ttsError } = useChatWebSocket({
-    onProactiveMessage: (message) =>
-      setMessages((prev) => [
-        ...prev,
-        { id: nextId(), role: 'assistant', content: message },
-      ]),
-  })
   const isSpeaking = useAvatarStore((s) => s.isSpeaking)
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -47,95 +89,82 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
       content: '마스터, 뭐 하고 있어? 말 걸어 봐.',
     },
   ])
+  const appendMessage = useCallback((role: ChatMessage['role'], content: string) => {
+    const message = { id: nextId(), role, content }
+    setMessages((prev) => [...prev, message].slice(-MAX_HISTORY_MESSAGES))
+  }, [])
+  const { status, statusMessage, sendMessage, ttsError } = useChatWebSocket({
+    onProactiveMessage: (message) => appendMessage('assistant', message),
+  })
   const [input, setInput] = useState('')
   const [withTts, setWithTts] = useState(true)
   const [isSending, setIsSending] = useState(false)
-  const [pendingAssistantId, setPendingAssistantId] = useState<string | null>(
-    null,
-  )
+  const [streamingText, setStreamingText] = useState<string | null>(null)
   const historyRef = useRef<HTMLDivElement>(null)
+  const followHistoryRef = useRef(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const restoreFocusRef = useRef(false)
 
-  const canSend =
-    status === 'connected' &&
-    !isSending &&
-    !isSpeaking &&
-    input.trim().length > 0
+  const text = input.trim()
+  const isTooLong = Array.from(text).length > MAX_MESSAGE_LENGTH
+  const inputDisabled = status !== 'connected' || isSending || isSpeaking
+  const canSend = !inputDisabled && text.length > 0 && !isTooLong
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = historyRef.current
-    if (el) {
+    if (el && followHistoryRef.current) {
       el.scrollTop = el.scrollHeight
     }
-  }, [messages, isSending])
+  }, [messages, streamingText, isSpeaking, ttsError])
+
+  useEffect(() => {
+    if (!inputDisabled && restoreFocusRef.current) {
+      restoreFocusRef.current = false
+      inputRef.current?.focus()
+    }
+  }, [inputDisabled])
 
   useEffect(() => () => setClickThrough(true), [])
 
   const handleSend = useCallback(async () => {
-    const text = input.trim()
-    if (!text || isSending || isSpeaking || status !== 'connected') return
+    if (!canSend) return
 
-    const assistantId = nextId()
-
+    restoreFocusRef.current = true
     setInput('')
     setIsSending(true)
-    setPendingAssistantId(assistantId)
-    setMessages((prev) => [
-      ...prev,
-      { id: nextId(), role: 'user', content: text },
-    ])
+    setStreamingText('')
+    appendMessage('user', text)
 
+    let partialReply = ''
     try {
       await sendMessage(text, {
         withTts,
         streamCallbacks: {
-          onStart: () => {
-            setMessages((prev) =>
-              prev.some((msg) => msg.id === assistantId)
-                ? prev
-                : [...prev, { id: assistantId, role: 'assistant', content: '' }],
-            )
-          },
           onChunk: (chunk) => {
-            setMessages((prev) =>
-              prev.map((msg) =>
-                msg.id === assistantId
-                  ? { ...msg, content: msg.content + chunk }
-                  : msg,
-              ),
-            )
+            partialReply += chunk
+            setStreamingText(partialReply)
           },
           onEnd: (message) => {
-            setMessages((prev) =>
-              prev.some((msg) => msg.id === assistantId)
-                ? prev.map((msg) =>
-                    msg.id === assistantId ? { ...msg, content: message } : msg,
-                  )
-                : [...prev, { id: assistantId, role: 'assistant', content: message }],
-            )
+            partialReply = ''
+            setStreamingText(null)
+            if (message.trim()) {
+              appendMessage('assistant', message)
+            } else {
+              appendMessage('error', '미쿠가 빈 답변을 보냈습니다.')
+            }
           },
         },
       })
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : '응답을 받지 못했습니다.'
-      setMessages((prev) => [
-        ...prev.filter(
-          (item) => !(item.id === assistantId && item.content === ''),
-        ),
-        { id: nextId(), role: 'error', content: msg },
-      ])
+      if (partialReply) appendMessage('assistant', partialReply)
+      appendMessage('error', msg)
     } finally {
+      setStreamingText(null)
       setIsSending(false)
-      setPendingAssistantId(null)
-      inputRef.current?.focus()
     }
-  }, [input, isSending, isSpeaking, sendMessage, status, withTts])
-
-  const isThinking =
-    isSending &&
-    pendingAssistantId !== null &&
-    !messages.some((msg) => msg.id === pendingAssistantId && msg.content !== '')
+  }, [appendMessage, canSend, sendMessage, text, withTts])
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -237,6 +266,10 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
 
       <div
         ref={historyRef}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          followHistoryRef.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 2
+        }}
         style={{
           flex: 1,
           overflowY: 'auto',
@@ -246,45 +279,9 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
           maxHeight: '320px',
         }}
       >
-        {messages
-          .filter((msg) => !(msg.role === 'assistant' && msg.content === ''))
-          .map((msg) => (
-            <div
-              key={msg.id}
-              style={{
-                marginBottom: '10px',
-                textAlign: msg.role === 'user' ? 'right' : 'left',
-              }}
-            >
-              <span
-                style={{
-                  display: 'inline-block',
-                  maxWidth: '92%',
-                  padding: '8px 12px',
-                  borderRadius: '12px',
-                  fontSize: msg.role === 'user' ? '18px' : '19px',
-                  lineHeight: 1.45,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  backgroundColor:
-                    msg.role === 'user'
-                      ? 'rgba(0, 255, 255, 0.15)'
-                      : msg.role === 'error'
-                        ? 'rgba(248, 113, 113, 0.2)'
-                        : 'rgba(255, 255, 255, 0.08)',
-                  color:
-                    msg.role === 'error'
-                      ? '#fca5a5'
-                      : msg.role === 'user'
-                        ? '#e0ffff'
-                        : 'white',
-                }}
-              >
-                {msg.content}
-              </span>
-            </div>
-          ))}
-        {isThinking && (
+        <MessageLog messages={messages} />
+        {streamingText && <ChatBubble role="assistant" content={streamingText} />}
+        {streamingText === '' && (
           <p style={{ margin: 0, fontSize: '16px', color: '#888' }}>
             미쿠가 생각 중…
           </p>
@@ -322,6 +319,11 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
         </label>
       </div>
 
+      {isTooLong && (
+        <p id="chat-length-error" style={{ margin: '0 0 8px', color: '#fca5a5' }}>
+          메시지는 2,000자까지 보낼 수 있습니다.
+        </p>
+      )}
       <form onSubmit={onSubmit} style={{ display: 'flex', gap: '8px' }}>
         <textarea
           ref={inputRef}
@@ -333,7 +335,9 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
               ? '메시지 입력 (Enter 전송)'
               : '백엔드 연결 대기 중…'
           }
-          disabled={status !== 'connected' || isSending || isSpeaking}
+          disabled={inputDisabled}
+          aria-invalid={isTooLong}
+          aria-describedby={isTooLong ? 'chat-length-error' : undefined}
           rows={2}
           style={{
             flex: 1,
@@ -345,7 +349,6 @@ export function ChatPanel({ currentMotion }: ChatPanelProps) {
             padding: '10px 12px',
             fontSize: '16px',
             fontFamily: 'inherit',
-            outline: 'none',
           }}
         />
         <button
