@@ -101,7 +101,7 @@ def describe(reaction: Optional[Reaction], tagger_note: str, text: str) -> str:
             f"행동={reaction.action} 감정={reaction.emotion} 음원={reaction.voice}"
             f" 모션={reaction.motion or '쉬는 자세'} ({reaction.source})"
         )
-    return f"🎭 표현: {body} · 태거 {tagger_note} · {text[:40]!r}"
+    return f"🎭 표현: {body} · 태거 {tagger_note}"
 
 
 class ReactionService:

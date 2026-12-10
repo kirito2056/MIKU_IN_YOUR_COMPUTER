@@ -61,13 +61,21 @@ def load_emotions(path: Path = EMOTIONS_PATH) -> tuple[Dict[str, List[str]], Dic
         cue = entry["cue"]
         cues[name] = [cue] if isinstance(cue, str) else list(cue)
         ref = entry.get("ref")
-        if not ref:
+        if not isinstance(ref, dict):
             continue
-        wav = resolve_project_path(ref["wav"])
+        wav_path = ref.get("wav")
+        text = ref.get("text")
+        if not isinstance(wav_path, str) or not wav_path.strip():
+            logger.warning("감정 '%s' 참조 음원 경로가 없어 기본 음원을 씁니다", name)
+            continue
+        if not isinstance(text, str) or not text.strip():
+            logger.warning("감정 '%s' 참조 전사문이 없어 기본 음원을 씁니다", name)
+            continue
+        wav = resolve_project_path(wav_path)
         if not wav.exists():
             logger.warning("감정 '%s' 참조 음원이 없어 기본 음원을 씁니다: %s", name, wav)
             continue
-        refs[name] = VoiceRef(str(wav), ref.get("text", ""), ref.get("language", "ja"))
+        refs[name] = VoiceRef(str(wav), text, ref.get("language", "ja"))
     return cues, refs
 
 
@@ -141,7 +149,7 @@ class ExpressionService:
     def try_pick(self, text: str, log: bool = True) -> Optional[Expression]:
         try:
             return self.pick(text, log)
-        except EmbeddingServiceError as e:
+        except (EmbeddingServiceError, KeyError, TypeError, ValueError, IndexError, AttributeError) as e:
             logger.warning("표현 선택 실패, 기본 모션·음원을 씁니다: %s", e)
             return None
 

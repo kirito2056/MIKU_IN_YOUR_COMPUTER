@@ -5,6 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Callable, IO, List, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -20,16 +21,22 @@ def find_server_exe() -> Optional[Path]:
     return Path(on_path) if on_path else None
 
 
-def health_ok(server_url: str) -> bool:
+def _health_status(server_url: str) -> Optional[int]:
     try:
         r = requests.get(f"{server_url}/health", timeout=2)
-        return r.status_code == 200
+        return r.status_code
     except requests.RequestException:
-        return False
+        return None
+
+
+def health_ok(server_url: str) -> bool:
+    return _health_status(server_url) == 200
 
 
 def port_of(server_url: str) -> str:
-    return server_url.rsplit(":", 1)[-1]
+    url = urlsplit(server_url)
+    port = url.port
+    return str(port if port is not None else (443 if url.scheme == "https" else 80))
 
 
 class ManagedServer:
@@ -47,18 +54,26 @@ class ManagedServer:
         on_timeout: Callable[[], Exception],
     ) -> None:
         try:
-            self._log_file = open(log_path, "a", encoding="utf-8")
-            self._proc = subprocess.Popen(
-                cmd,
-                stdout=self._log_file,
-                stderr=subprocess.STDOUT,
-                cwd=str(PROJECT_ROOT),
-            )
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                returncode = self._proc.poll()
-                if returncode is not None:
-                    raise on_exit(returncode)
+            status = _health_status(self.server_url)
+            if status == 200:
+                return
+            if status != 503:
+                url = urlsplit(self.server_url)
+                if url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost"):
+                    raise ValueError(f"로컬 자동 기동을 지원하지 않는 서버 주소: {self.server_url}")
+                self._log_file = open(log_path, "a", encoding="utf-8")
+                self._proc = subprocess.Popen(
+                    cmd,
+                    stdout=self._log_file,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(PROJECT_ROOT),
+                )
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if self._proc is not None:
+                    returncode = self._proc.poll()
+                    if returncode is not None:
+                        raise on_exit(returncode)
                 if health_ok(self.server_url):
                     return
                 time.sleep(0.5)
@@ -75,6 +90,7 @@ class ManagedServer:
                 self._proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+                self._proc.wait()
             terminated = True
         self._proc = None
         if self._log_file is not None:
