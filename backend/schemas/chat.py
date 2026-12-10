@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ChatRequest(BaseModel):
@@ -8,6 +8,15 @@ class ChatRequest(BaseModel):
     top_p: float = Field(0.9, gt=0.0, le=1.0)
     use_vision: bool = True
     use_memory: bool = True
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("메시지에 NUL 문자를 포함할 수 없습니다.")
+        if not value.strip():
+            raise ValueError("메시지가 비어있습니다.")
+        return value
 
 
 class ChatResponse(BaseModel):

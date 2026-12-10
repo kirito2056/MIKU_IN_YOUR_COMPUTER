@@ -46,7 +46,13 @@ router = APIRouter(
 
 @page_router.get("/vision")
 async def vision_monitor_page():
-    return FileResponse(STATIC_DIR / "vision_monitor.html")
+    return FileResponse(
+        STATIC_DIR / "vision_monitor.html",
+        headers={
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "frame-ancestors 'none'",
+        },
+    )
 
 
 async def require_miku_client(x_miku_client: Optional[str] = Header(default=None)):
@@ -117,9 +123,10 @@ async def vision_preview():
 @router.get("/state", response_model=VisionStateResponse)
 async def vision_state():
     service = get_vision_service()
+    state, context_text = service.get_state_and_context()
     return VisionStateResponse(
         running=service.is_running,
         error=service.last_error,
-        context_text=service.get_context_text(),
-        eye1=service.get_state(),
+        context_text=context_text,
+        eye1=state,
     )

@@ -399,6 +399,10 @@ $("btnPickCam").addEventListener("click", async () => {
   try {
     const r = await fetch("/api/vision/cameras", { method: "POST", headers: CONTROL_HEADERS });
     const d = await r.json();
+    if (!r.ok) {
+      $("camHint").textContent = "카메라 목록을 못 가져왔어: " + (d.detail || r.status);
+      return;
+    }
     if (d.was_running) {
       stateRevision++;
       updatePreview(false);
@@ -455,8 +459,14 @@ $("btnStart").addEventListener("click", async () => {
 });
 $("btnStop").addEventListener("click", async () => {
   const r = await fetch("/api/vision/stop", { method: "POST", headers: CONTROL_HEADERS });
-  if (r.ok) stateRevision++;
-  logEvent("⏹️ 캡처 중지");
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    setStatus("err", body.detail || "중지 실패");
+    logEvent("❌ 중지 실패: " + (body.detail || r.status), "serious");
+  } else {
+    stateRevision++;
+    logEvent("⏹️ 캡처 중지");
+  }
 });
 
 tick();

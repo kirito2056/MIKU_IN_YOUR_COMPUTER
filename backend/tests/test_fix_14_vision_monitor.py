@@ -163,3 +163,23 @@ assert.equal(element('btnStart').disabled, false);
 assert.equal(element('btnStop').disabled, true);
 assert.equal(element('previewImg').src, undefined);
 """)
+
+
+def test_failed_stop_is_reported_instead_of_logged_as_stopped():
+    run_browser_check(r"""
+fetchImpl = async () => ({ok: false, status: 503, json: async () => ({detail: '캡처 스레드가 아직 종료되지 않았습니다.'})});
+await element('btnStop').listeners.click();
+const messages = element('eventLog').children.map(item => item.children[1].textContent);
+assert.equal(messages.length, 1);
+assert.match(messages[0], /중지 실패: 캡처 스레드가 아직 종료되지 않았습니다/);
+assert.match(element('statusText').textContent, /종료되지 않았습니다/);
+""")
+
+
+def test_camera_probe_failure_shows_server_reason():
+    run_browser_check(r"""
+fetchImpl = async () => ({ok: false, status: 503, json: async () => ({detail: '카메라 검색 후 캡처 복구 실패: MediaPipe 모델 없음'})});
+await element('btnPickCam').listeners.click();
+assert.match(element('camHint').textContent, /캡처 복구 실패: MediaPipe 모델 없음/);
+assert.equal(element('camList').children.length, 0);
+""")

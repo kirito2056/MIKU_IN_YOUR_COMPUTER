@@ -319,13 +319,14 @@ class VisionService:
                     "캡처 스레드가 아직 종료되지 않아 카메라를 훑을 수 없습니다. 잠시 후 다시 시도하세요."
                 )
             try:
-                return probe_cameras(), was_running
+                cameras = probe_cameras()
             finally:
                 if should_resume:
                     try:
                         self._start_locked(None)
-                    except VisionServiceError:
-                        pass
+                    except VisionServiceError as e:
+                        raise VisionServiceError(f"카메라 검색 후 캡처 복구 실패: {e}") from e
+            return cameras, was_running
 
     def get_state(self) -> Optional[Eye1Schema]:
         with self._lock:
@@ -339,11 +340,16 @@ class VisionService:
             and time.monotonic() - self._state_at <= max_age_sec
         )
 
-    def get_context_text(self, max_age_sec: float = 5.0) -> Optional[str]:
+    def get_state_and_context(
+        self, max_age_sec: float = 5.0
+    ) -> Tuple[Optional[Eye1Schema], Optional[str]]:
         with self._lock:
             if not self._has_fresh_state(max_age_sec):
-                return None
-            return f"[시각] 웹캠: {self._state.summary}."
+                return self._state, None
+            return self._state, f"[시각] 웹캠: {self._state.summary}."
+
+    def get_context_text(self, max_age_sec: float = 5.0) -> Optional[str]:
+        return self.get_state_and_context(max_age_sec)[1]
 
     def face_present(self, max_age_sec: float = 5.0) -> Optional[bool]:
         with self._lock:

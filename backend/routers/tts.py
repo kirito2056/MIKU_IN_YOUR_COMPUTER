@@ -19,6 +19,9 @@ async def tts_health(request: Request):
 
 @router.post("/synthesize")
 async def tts_synthesize(request: Request, body: TTSRequest):
+    if not body.text.strip():
+        raise HTTPException(status_code=422, detail="합성할 텍스트가 비어 있습니다.")
+
     tts_service = request.app.state.tts_service
     if tts_service is None or not await asyncio.to_thread(tts_service.is_configured):
         raise HTTPException(
@@ -32,10 +35,13 @@ async def tts_synthesize(request: Request, body: TTSRequest):
     except TTSServiceError as e:
         raise HTTPException(status_code=503, detail=str(e))
 
+    if not first:
+        stream.close()
+        raise HTTPException(status_code=503, detail="TTS API가 빈 음성을 반환했습니다.")
+
     def iter_audio():
         try:
-            if first:
-                yield first
+            yield first
             yield from stream
         finally:
             stream.close()
