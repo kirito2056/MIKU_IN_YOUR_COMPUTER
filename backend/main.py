@@ -161,14 +161,7 @@ app.include_router(chat.router, dependencies=[Depends(reconnect_llm)])
 app.include_router(idle.router)
 app.include_router(tts.router)
 app.include_router(vision.router)
-
-
-@app.get("/vision", tags=["vision"], dependencies=[Depends(vision.require_vision_auth)])
-async def vision_monitor_page():
-    response = await vision.vision_monitor_page()
-    response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
-    response.headers["X-Frame-Options"] = "SAMEORIGIN"
-    return response
+app.include_router(vision.page_router)
 
 
 @app.get("/")

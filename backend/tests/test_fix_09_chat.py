@@ -89,11 +89,8 @@ class MainChatRecoveryTest(unittest.TestCase):
             self.assertEqual(client.get("/vision").status_code, 401)
             response = client.get("/vision", auth=("miku", "test-vision-secret"))
             self.assertEqual(response.status_code, 200)
-            self.assertIn(response.headers["x-frame-options"].upper(), {"DENY", "SAMEORIGIN"})
-            self.assertRegex(
-                response.headers["content-security-policy"],
-                r"frame-ancestors\s+'(?:self|none)'(?:\s*;|\s*$)",
-            )
+            self.assertEqual(response.headers.get_list("x-frame-options"), ["DENY"])
+            self.assertEqual(response.headers.get_list("content-security-policy"), ["frame-ancestors 'none'"])
 
     def test_disconnected_startup_log_names_actual_rest_route(self):
         with mock.patch("builtins.print") as output:
