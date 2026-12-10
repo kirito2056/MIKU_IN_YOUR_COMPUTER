@@ -71,6 +71,11 @@ def render_training_text(tokenizer, messages: list) -> str:
     return text.replace(MODEL_TURN, GEMMA4_RESPONSE_TEMPLATE)
 
 
+def validate_system_prompt_ratio(ratio: float) -> None:
+    if not 0 <= ratio <= 1:
+        raise ValueError("--system_prompt_ratio는 0 이상 1 이하여야 합니다.")
+
+
 def load_and_prepare_dataset(
     dataset_path: str,
     tokenizer,
@@ -78,6 +83,7 @@ def load_and_prepare_dataset(
     system_prompt_ratio: float = V6_DEFAULTS["system_prompt_ratio"],
     seed: int = V6_DEFAULTS["seed"],
 ):
+    validate_system_prompt_ratio(system_prompt_ratio)
     from datasets import Dataset
 
     sources = []
@@ -86,17 +92,22 @@ def load_and_prepare_dataset(
         raise ValueError(f"학습할 대화 레코드가 없습니다: {dataset_path}")
 
     rng = random.Random(seed)
-    n_with_system = 0
+    n_injected = 0
+    n_existing = 0
     texts = []
     for item in data:
         inject = rng.random() < system_prompt_ratio
-        if inject:
-            n_with_system += 1
-        texts.append(render_training_text(tokenizer, format_messages(item, inject_system=inject)))
+        messages = format_messages(item, inject_system=inject)
+        if len(messages) > len(item["messages"]):
+            n_injected += 1
+        elif any(msg.get("role") == "system" for msg in messages):
+            n_existing += 1
+        texts.append(render_training_text(tokenizer, messages))
 
     print(
-        f"   시스템 프롬프트 주입: {n_with_system}/{len(data)} "
-        f"(목표 비율 {system_prompt_ratio:.0%}), 나머지는 프롬프트 없이 학습"
+        f"   시스템 프롬프트 주입: {n_injected}/{len(data)} "
+        f"(대상 샘플의 목표 비율 {system_prompt_ratio:.0%}), 기존 시스템 메시지: {n_existing}개, "
+        f"시스템 메시지 없음: {len(data) - n_injected - n_existing}개"
     )
 
     lengths = [len(ids) for ids in tokenizer(texts, add_special_tokens=False)["input_ids"]]
@@ -121,7 +132,12 @@ def load_and_prepare_dataset(
             return_tensors=None,
         )
 
-    return dataset.map(tokenize_function, batched=True, remove_columns=dataset.column_names)
+    train_dataset = dataset.map(tokenize_function, batched=True, remove_columns=dataset.column_names)
+    print(f"   학습 샘플 수: {len(train_dataset)}")
+    sample_text = texts[0]
+    print("\n📝 채팅 템플릿 샘플 (학습 전 확인):")
+    print(sample_text[:400] + ("..." if len(sample_text) > 400 else ""))
+    return train_dataset
 
 
 def build_collator(tokenizer):
@@ -170,7 +186,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Gemma 4 12B QLoRA 파인튜닝 (기본값 = v6 설정)")
     parser.add_argument("--model_name", type=str, default=V6_DEFAULTS["model_name"])
     parser.add_argument("--dataset_path", type=str, default=V6_DEFAULTS["dataset_path"])
-    parser.add_argument("--output_dir", type=str, default="models/outputs/miku_gemma4")
+    parser.add_argument("--output_dir", type=str)
     parser.add_argument("--num_epochs", type=int, default=V6_DEFAULTS["num_epochs"])
     parser.add_argument("--batch_size", type=int, default=V6_DEFAULTS["batch_size"])
     parser.add_argument("--grad_accum", type=int, default=V6_DEFAULTS["grad_accum"])
@@ -183,9 +199,7 @@ def main() -> None:
         "--system_prompt_ratio",
         type=float,
         default=V6_DEFAULTS["system_prompt_ratio"],
-        help="학습 시 미쿠 시스템 프롬프트를 주입할 샘플 비율(0~1). "
-        "0.5면 절반은 프롬프트 없이 학습되어, 프롬프트가 없어도 미쿠 정체성을 유지한다. "
-        "0이면 항상 프롬프트 없이 학습.",
+        help="기존 시스템 메시지가 없는 샘플에 미쿠 시스템 프롬프트를 주입할 확률(0~1).",
     )
     parser.add_argument("--use_4bit", action="store_true", default=True)
     parser.add_argument("--no_4bit", action="store_false", dest="use_4bit")
@@ -201,6 +215,10 @@ def main() -> None:
         help="모델 폴더에 든 사용자 정의 Python 코드 실행을 허용한다. 출처를 믿는 모델에만 쓸 것.",
     )
     args = parser.parse_args()
+    try:
+        validate_system_prompt_ratio(args.system_prompt_ratio)
+    except ValueError as e:
+        parser.error(str(e))
 
     import torch
     from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
@@ -210,12 +228,13 @@ def main() -> None:
         BitsAndBytesConfig,
         Trainer,
         TrainingArguments,
+        set_seed,
     )
 
     model_path = resolve_model_path(args.model_name)
     dataset_path = resolve_backend_path(args.dataset_path)
 
-    if args.output_dir == "models/outputs/miku_gemma4":
+    if args.output_dir is None:
         args.output_dir = str(next_output_dir(BACKEND_DIR))
     else:
         args.output_dir = str(resolve_backend_path(args.output_dir))
@@ -228,13 +247,17 @@ def main() -> None:
     has_gpu = torch.cuda.is_available()
     device_map = "auto" if has_gpu else "cpu"
     if has_gpu:
-        total_vram_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
-        print(f"   GPU: {torch.cuda.get_device_name(0)}")
-        print(f"   VRAM: {total_vram_gb:.2f} GB")
+        devices = range(torch.cuda.device_count())
+        total_vram_gb = 0.0
+        for device in devices:
+            vram_gb = torch.cuda.get_device_properties(device).total_memory / 1024**3
+            total_vram_gb += vram_gb
+            print(f"   GPU {device}: {torch.cuda.get_device_name(device)} ({vram_gb:.2f} GB)")
 
         if args.max_vram_gb and args.max_vram_gb > 0:
             fraction = min(args.max_vram_gb / total_vram_gb, 1.0)
-            torch.cuda.set_per_process_memory_fraction(fraction, 0)
+            for device in devices:
+                torch.cuda.set_per_process_memory_fraction(fraction, device)
             print(
                 f"   VRAM 상한: {args.max_vram_gb:.1f} GB "
                 f"(전체의 {fraction*100:.0f}%) — 초과 시 freeze 대신 OOM 에러로 종료"
@@ -269,11 +292,6 @@ def main() -> None:
         system_prompt_ratio=args.system_prompt_ratio,
         seed=args.seed,
     )
-    print(f"   학습 샘플 수: {len(train_dataset)}")
-
-    sample_text = render_training_text(tokenizer, format_messages(load_chat_records(dataset_path)[0]))
-    print("\n📝 채팅 템플릿 샘플 (학습 전 확인):")
-    print(sample_text[:400] + ("..." if len(sample_text) > 400 else ""))
 
     bnb_config = None
     if args.use_4bit and has_gpu:
@@ -294,6 +312,7 @@ def main() -> None:
         dtype=bnb_compute_dtype if has_gpu else torch.float32,
     )
 
+    set_seed(args.seed)
     model = AutoModelForMultimodalLM.from_pretrained(model_path, **load_kw)
 
     print("🔧 LoRA 설정 중...")
@@ -328,7 +347,7 @@ def main() -> None:
         logging_steps=10,
         save_steps=100,
         save_total_limit=3,
-        optim="paged_adamw_8bit",
+        optim="paged_adamw_8bit" if has_gpu else "adamw_torch",
         lr_scheduler_type="cosine",
         warmup_steps=20,
         report_to="none",
