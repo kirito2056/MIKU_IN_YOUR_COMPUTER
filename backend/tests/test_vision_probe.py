@@ -27,7 +27,11 @@ class VisionProbeTest(unittest.TestCase):
         self.release.set()
         patches = [
             mock.patch.dict("os.environ", {"VISION_API_TOKEN": "test-vision-secret"}),
-            mock.patch.object(VisionService, "_run", lambda service: service._stop_event.wait()),
+            mock.patch.object(VisionService, "_load_models", lambda service, resources: (None,) * 5),
+            mock.patch.object(vision_service, "_open_capture", lambda index: mock.Mock()),
+            mock.patch.object(
+                VisionService, "_capture_frames", lambda service, *args: service._stop_event.wait()
+            ),
             mock.patch.object(vision_service, "probe_cameras", self.fake_probe),
             mock.patch.object(vision, "get_vision_service", lambda: self.service),
         ]

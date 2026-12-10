@@ -4,6 +4,8 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import Future
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -37,6 +39,7 @@ GESTURE_COOLDOWN_SEC = 2.0
 SCREEN_COVER_AREA = 0.45
 POSTURE_HOLD_SEC = 3.0
 FACE_DEBOUNCE_SEC = 1.0
+CAMERA_OPEN_TIMEOUT_SEC = 2.0
 
 HAND_CONNECTIONS = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -52,16 +55,18 @@ MIKU_TEAL_BGR = (187, 197, 57)
 def _count_reversals(series: list, min_amplitude: float) -> int:
     reversals = 0
     direction = 0
-    anchor = series[0] if series else 0.0
+    low = high = series[0] if series else 0.0
     for v in series[1:]:
-        delta = v - anchor
-        if abs(delta) < min_amplitude:
-            continue
-        d = 1 if delta > 0 else -1
-        if direction != 0 and d != direction:
-            reversals += 1
-        direction = d
-        anchor = v
+        low = min(low, v)
+        high = max(high, v)
+        if direction != 1 and v - low >= min_amplitude:
+            reversals += int(direction == -1)
+            direction = 1
+            high = v
+        elif direction != -1 and high - v >= min_amplitude:
+            reversals += int(direction == 1)
+            direction = -1
+            low = v
     return reversals
 
 
@@ -75,58 +80,141 @@ class VisionServiceError(Exception):
     pass
 
 
-def _open_capture(index: int):
+def _open_capture_unbounded(index: int, backend):
     import cv2
 
-    if sys.platform == "win32":
-        backends = [cv2.CAP_MSMF, cv2.CAP_DSHOW]
-    else:
-        backends = [cv2.CAP_ANY]
-
-    for be in backends:
-        cap = cv2.VideoCapture(index, be)
+    cap = cv2.VideoCapture(index, backend)
+    keep = False
+    try:
         if not cap.isOpened():
-            cap.release()
-            continue
-        deadline = time.monotonic() + 2.0
+            return None
+        deadline = time.monotonic() + CAMERA_OPEN_TIMEOUT_SEC
         while time.monotonic() < deadline:
             ok, frame = cap.read()
             if ok and frame is not None:
+                keep = True
                 return cap
             time.sleep(0.1)
-        cap.release()
+        return None
+    finally:
+        if not keep:
+            cap.release()
+
+
+_camera_operations = set()
+_camera_operations_lock = threading.Lock()
+
+
+def _camera_call(key, operation, timeout, cleanup=None):
+    result = Future()
+
+    def run():
+        try:
+            value = operation()
+        except BaseException as exc:
+            with _camera_operations_lock:
+                _camera_operations.discard(key)
+                if not result.cancelled():
+                    result.set_exception(exc)
+            return
+        with _camera_operations_lock:
+            if not result.cancelled():
+                _camera_operations.discard(key)
+                result.set_result(value)
+                return
+        try:
+            if value is not None and cleanup is not None:
+                cleanup(value)
+        finally:
+            with _camera_operations_lock:
+                _camera_operations.discard(key)
+
+    with _camera_operations_lock:
+        if key in _camera_operations:
+            return None
+        threading.Thread(target=run, daemon=True).start()
+        _camera_operations.add(key)
+    try:
+        return result.result(timeout)
+    except TimeoutError:
+        with _camera_operations_lock:
+            if result.cancel():
+                return None
+            return result.result()
+
+
+def _open_capture(index: int):
+    import cv2
+
+    backends = [cv2.CAP_MSMF, cv2.CAP_DSHOW] if sys.platform == "win32" else [cv2.CAP_ANY]
+    for backend in backends:
+        cap = _camera_call(
+            (index, backend),
+            lambda backend=backend: _open_capture_unbounded(index, backend),
+            CAMERA_OPEN_TIMEOUT_SEC,
+            lambda cap: cap.release(),
+        )
+        if cap is not None:
+            return cap
     return None
 
 
-def probe_cameras(max_index: int = 5) -> list:
+def _probe_camera(index):
     import base64
     import cv2
 
-    results = []
-    for i in range(max_index):
-        cap = _open_capture(i)
-        if cap is None:
-            continue
+    cap = _open_capture(index)
+    if cap is None:
+        return None
+    try:
         frame = None
         for _ in range(10):
             ok, f = cap.read()
             if ok and f is not None:
                 frame = f
             time.sleep(0.05)
-        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        cap.release()
         if frame is None:
-            continue
+            return None
+        h, w = frame.shape[:2]
         thumb = cv2.resize(frame, (240, max(1, int(240 * h / max(w, 1)))))
         ok, buf = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 70])
-        results.append({
-            "index": i,
+        return {
+            "index": index,
             "width": w,
             "height": h,
             "brightness": round(float(frame.mean()) / 255.0, 2),
             "thumbnail_b64": base64.b64encode(buf).decode("ascii") if ok else None,
-        })
+        }
+    finally:
+        cap.release()
+
+
+def probe_cameras(max_index: Optional[int] = None) -> list:
+    if max_index is not None:
+        indices = set(range(max_index))
+    else:
+        devices = list(Path("/dev").glob("video[0-9]*")) if sys.platform.startswith("linux") else []
+        indices = {int(path.name[5:]) for path in devices if path.name[5:].isdigit()}
+        if not indices:
+            try:
+                limit = max(0, int(os.getenv("VISION_CAMERA_MAX_INDEX", "10")))
+            except ValueError:
+                limit = 10
+            indices = set(range(limit + 1))
+        try:
+            indices.add(max(0, int(os.getenv("VISION_CAMERA_INDEX", "0"))))
+        except ValueError:
+            pass
+        service = _vision_service
+        if service is not None:
+            indices.add(service.camera_index)
+    results = []
+    backend_count = 2 if sys.platform == "win32" else 1
+    timeout = CAMERA_OPEN_TIMEOUT_SEC * backend_count + 1.0
+    for index in sorted(indices):
+        result = _camera_call(index, lambda index=index: _probe_camera(index), timeout)
+        if result is not None:
+            results.append(result)
     return results
 
 
@@ -137,10 +225,18 @@ class VisionService:
         fps: Optional[float] = None,
         model_dir: Optional[Path] = None,
     ):
-        self.camera_index = camera_index if camera_index is not None else int(
-            os.getenv("VISION_CAMERA_INDEX", "0")
-        )
-        self.fps = fps if fps is not None else float(os.getenv("VISION_FPS", "15"))
+        try:
+            self.camera_index = camera_index if camera_index is not None else int(
+                os.getenv("VISION_CAMERA_INDEX", "0")
+            )
+        except ValueError:
+            self.camera_index = 0
+        try:
+            self.fps = fps if fps is not None else float(os.getenv("VISION_FPS", "15"))
+        except ValueError:
+            self.fps = 15.0
+        if not math.isfinite(self.fps):
+            self.fps = 15.0
         self.model_dir = Path(model_dir or os.getenv("VISION_MODEL_DIR", DEFAULT_MODEL_DIR))
 
         self._thread: Optional[threading.Thread] = None
@@ -152,11 +248,11 @@ class VisionService:
         self._error: Optional[str] = None
 
         self._nose_hist: deque = deque()
-        self._hand_x_hist: deque = deque()
+        self._hand_x_hist: dict = {}
         self._last_gesture: tuple = ("none", 0.0)
         self._posture_issue_since: dict = {}
         self._face_present: bool = False
-        self._face_changed_at: float = 0.0
+        self._face_changed_at: Optional[float] = None
         self._prev_gray_small: Optional[np.ndarray] = None
         self._frame_id: int = 0
         self._preview_jpeg: Optional[bytes] = None
@@ -164,7 +260,8 @@ class VisionService:
 
     @property
     def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        thread = self._thread
+        return thread is not None and thread.is_alive()
 
     @property
     def last_error(self) -> Optional[str]:
@@ -175,36 +272,34 @@ class VisionService:
             self._start_locked(camera_index)
 
     def _start_locked(self, camera_index: Optional[int]) -> None:
-        if self.is_running:
-            same_camera = camera_index is None or camera_index == self.camera_index
-            if same_camera and not self._stop_event.is_set():
-                return
-            if not self._stop_locked():
-                raise VisionServiceError(
-                    "이전 캡처 스레드가 아직 종료되지 않았습니다. 잠시 후 다시 시도하세요."
-                )
-        if camera_index is not None:
-            self.camera_index = camera_index
+        index = self.camera_index if camera_index is None else camera_index
+        if self.is_running and index == self.camera_index and not self._stop_event.is_set():
+            return
         missing = [
             name for name, fname in MODEL_FILES.items()
             if not (self.model_dir / fname).exists()
         ]
         if missing:
-            raise VisionServiceError(
+            self._error = (
                 f"MediaPipe 모델 없음: {missing}. "
                 f"`python scripts/download_vision_models.py` 먼저 실행 ({self.model_dir})"
             )
-        self._error = None
-        self._stop_event.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True, name="vision-eye1")
-        self._thread.start()
+            raise VisionServiceError(self._error)
+        started = Future()
+        worker = threading.Thread(
+            target=self._run, args=(index, started), daemon=True, name="vision-eye1"
+        )
+        worker.start()
+        started.result()
 
     def stop(self) -> bool:
         with self._control_lock:
             return self._stop_locked()
 
     def _stop_locked(self) -> bool:
-        self._stop_event.set()
+        with self._lock:
+            self._stop_event.set()
+            self._preview_jpeg = None
         thread = self._thread
         if thread is None:
             return True
@@ -236,15 +331,23 @@ class VisionService:
         with self._lock:
             return self._state
 
+    def _has_fresh_state(self, max_age_sec: float) -> bool:
+        return (
+            self._state is not None
+            and self.is_running
+            and not self._stop_event.is_set()
+            and time.monotonic() - self._state_at <= max_age_sec
+        )
+
     def get_context_text(self, max_age_sec: float = 5.0) -> Optional[str]:
         with self._lock:
-            if self._state is None or time.time() - self._state_at > max_age_sec:
+            if not self._has_fresh_state(max_age_sec):
                 return None
             return f"[시각] 웹캠: {self._state.summary}."
 
     def face_present(self, max_age_sec: float = 5.0) -> Optional[bool]:
         with self._lock:
-            if self._state is None or time.time() - self._state_at > max_age_sec:
+            if not self._has_fresh_state(max_age_sec):
                 return None
             return self._face_present
 
@@ -253,13 +356,13 @@ class VisionService:
             return self._preview_jpeg
 
 
-    def _run(self) -> None:
-        import cv2
-        import mediapipe as mp
-        from mediapipe.tasks import python as mp_python
-        from mediapipe.tasks.python import vision as mp_vision
-
+    def _load_models(self, resources: ExitStack):
         try:
+            import cv2
+            import mediapipe as mp
+            from mediapipe.tasks import python as mp_python
+            from mediapipe.tasks.python import vision as mp_vision
+
             face_lm = mp_vision.FaceLandmarker.create_from_options(
                 mp_vision.FaceLandmarkerOptions(
                     base_options=mp_python.BaseOptions(
@@ -271,6 +374,7 @@ class VisionService:
                     output_facial_transformation_matrixes=True,
                 )
             )
+            resources.callback(face_lm.close)
             gesture_rec = mp_vision.GestureRecognizer.create_from_options(
                 mp_vision.GestureRecognizerOptions(
                     base_options=mp_python.BaseOptions(
@@ -280,6 +384,7 @@ class VisionService:
                     num_hands=2,
                 )
             )
+            resources.callback(gesture_rec.close)
             pose_lm = mp_vision.PoseLandmarker.create_from_options(
                 mp_vision.PoseLandmarkerOptions(
                     base_options=mp_python.BaseOptions(
@@ -288,63 +393,100 @@ class VisionService:
                     running_mode=mp_vision.RunningMode.VIDEO,
                 )
             )
+            resources.callback(pose_lm.close)
         except Exception as e:
-            self._error = f"MediaPipe 초기화 실패: {e}"
-            return
+            raise VisionServiceError(f"MediaPipe 초기화 실패: {e}") from e
+        return cv2, mp, face_lm, gesture_rec, pose_lm
 
-        cap = _open_capture(self.camera_index)
-        if cap is None:
-            self._error = (
-                f"웹캠 열기 실패 (index={self.camera_index}). "
-                "다른 앱이 카메라를 쓰고 있거나 인덱스가 바뀌었을 수 있음 — "
-                "모니터 페이지에서 카메라를 다시 선택해봐."
-            )
-            face_lm.close(); gesture_rec.close(); pose_lm.close()
-            return
+    def _run(self, index: int, started: Future) -> None:
+        try:
+            with ExitStack() as resources:
+                cv2, mp, face_lm, gesture_rec, pose_lm = self._load_models(resources)
+                cap = _open_capture(index)
+                if cap is None:
+                    raise VisionServiceError(
+                        f"웹캠 열기 실패 (index={index}). "
+                        "다른 앱이 카메라를 쓰고 있거나 인덱스가 바뀌었을 수 있음 — "
+                        "모니터 페이지에서 카메라를 다시 선택해봐."
+                    )
+                resources.callback(cap.release)
+                if not self._stop_locked():
+                    raise VisionServiceError("이전 캡처 스레드가 아직 종료되지 않았습니다.")
+                with self._lock:
+                    self._state = None
+                    self._posture_issue_since.clear()
+                    self._face_present = False
+                    self._face_changed_at = None
+                    self._nose_hist.clear()
+                    self._hand_x_hist.clear()
+                    self._last_gesture = ("none", 0.0)
+                    self._prev_gray_small = None
+                    self._stop_event.clear()
+                    self._error = None
+                    self.camera_index = index
+                    self._thread = threading.current_thread()
+                started.set_result(None)
+                try:
+                    self._capture_frames(cv2, mp, cap, face_lm, gesture_rec, pose_lm)
+                finally:
+                    with self._lock:
+                        self._stop_event.set()
+                        self._preview_jpeg = None
+        except BaseException as e:
+            error = str(e) or type(e).__name__
+            self._error = error
+            if not started.done():
+                started.set_exception(VisionServiceError(error))
+            if not isinstance(e, Exception):
+                raise
 
+    def _capture_frames(self, cv2, mp, cap, face_lm, gesture_rec, pose_lm) -> None:
         interval = 1.0 / max(self.fps, 0.5)
         t0 = time.monotonic()
-        try:
-            while not self._stop_event.is_set():
-                tick = time.monotonic()
-                ok, frame_bgr = cap.read()
-                if not ok:
-                    self._error = "프레임 읽기 실패"
-                    self._stop_event.wait(1.0)
-                    continue
+        read_failures = 0
+        while not self._stop_event.is_set():
+            tick = time.monotonic()
+            ok, frame_bgr = cap.read()
+            if not ok or frame_bgr is None:
+                self._face_changed_at = None
+                self._error = "프레임 읽기 실패"
+                read_failures += 1
+                if read_failures >= 3:
+                    return
+                self._stop_event.wait(1.0)
+                continue
+            read_failures = 0
 
-                try:
-                    ts_ms = int((time.monotonic() - t0) * 1000)
-                    rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            try:
+                ts_ms = int((time.monotonic() - t0) * 1000)
+                rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
-                    face_res = face_lm.detect_for_video(mp_image, ts_ms)
-                    gesture_res = gesture_rec.recognize_for_video(mp_image, ts_ms)
-                    pose_res = pose_lm.detect_for_video(mp_image, ts_ms)
+                face_res = face_lm.detect_for_video(mp_image, ts_ms)
+                gesture_res = gesture_rec.recognize_for_video(mp_image, ts_ms)
+                pose_res = pose_lm.detect_for_video(mp_image, ts_ms)
 
-                    state = self._build_state(frame_bgr, face_res, gesture_res, pose_res)
-                    preview = self._render_preview(
-                        cv2, frame_bgr, face_res, gesture_res, pose_res, state
-                    )
-                except Exception as e:
-                    self._error = f"프레임 처리 실패: {type(e).__name__}: {e}"
-                    self._stop_event.wait(1.0)
-                    continue
+                state = self._build_state(frame_bgr, face_res, gesture_res, pose_res)
+                preview = self._render_preview(
+                    cv2, frame_bgr, face_res, gesture_res, pose_res, state
+                )
+            except Exception as e:
+                self._face_changed_at = None
+                self._error = f"프레임 처리 실패: {type(e).__name__}: {e}"
+                self._stop_event.wait(1.0)
+                continue
 
-                with self._lock:
-                    self._state = state
-                    self._state_at = time.time()
-                    self._preview_jpeg = preview
+            with self._lock:
+                if self._stop_event.is_set():
+                    return
+                self._state = state
+                self._state_at = time.monotonic()
+                self._preview_jpeg = preview
                 self._error = None
 
-                elapsed = time.monotonic() - tick
-                if elapsed < interval:
-                    self._stop_event.wait(interval - elapsed)
-        finally:
-            cap.release()
-            face_lm.close()
-            gesture_rec.close()
-            pose_lm.close()
+            elapsed = time.monotonic() - tick
+            if elapsed < interval:
+                self._stop_event.wait(interval - elapsed)
 
 
     def _render_preview(
@@ -391,7 +533,9 @@ class VisionService:
         faces = self._analyze_faces(face_res)
         environment = self._analyze_environment(frame_bgr, cv2)
         gesture = self._analyze_gesture(face_res, gesture_res, now)
-        posture = self._analyze_posture(face_res, pose_res, now)
+        posture = self._analyze_posture(
+            face_res, pose_res, now, frame_bgr.shape[1], frame_bgr.shape[0]
+        )
         events = self._analyze_events(faces, environment, now)
 
         eye1 = Eye1Schema(
@@ -467,17 +611,40 @@ class VisionService:
 
         cutoff = now - OSC_WINDOW_SEC
         if face_res.face_landmarks:
-            nose = face_res.face_landmarks[0][1]
+            noses = [landmarks[1] for landmarks in face_res.face_landmarks]
+            nose = noses[0]
+            if self._nose_hist:
+                _, last_x, last_y = self._nose_hist[-1]
+                nose = min(
+                    noses, key=lambda p: (p.x - last_x) ** 2 + (p.y - last_y) ** 2
+                )
+                if math.hypot(nose.x - last_x, nose.y - last_y) > 0.15:
+                    self._nose_hist.clear()
             self._nose_hist.append((now, nose.x, nose.y))
+        else:
+            self._nose_hist.clear()
         while self._nose_hist and self._nose_hist[0][0] < cutoff:
             self._nose_hist.popleft()
 
-        open_palm = any(g.category_name == "Open_Palm" for g in top_gestures)
-        if open_palm and hand_landmarks:
-            cx = float(np.mean([p.x for p in hand_landmarks[0]]))
-            self._hand_x_hist.append((now, cx))
-        while self._hand_x_hist and self._hand_x_hist[0][0] < cutoff:
-            self._hand_x_hist.popleft()
+        hand_labels = [
+            categories[0].category_name if categories else None
+            for categories in (getattr(gesture_res, "handedness", None) or [])
+        ]
+        hand_histories = {}
+        for i, gestures in enumerate(gesture_res.gestures or []):
+            if not gestures or gestures[0].category_name != "Open_Palm":
+                continue
+            if i >= len(hand_landmarks):
+                continue
+            label = hand_labels[i] if i < len(hand_labels) else None
+            key = label if label and hand_labels.count(label) == 1 else i
+            history = self._hand_x_hist.get(key, deque())
+            cx = float(np.mean([p.x for p in hand_landmarks[i]]))
+            history.append((now, cx))
+            while history and history[0][0] < cutoff:
+                history.popleft()
+            hand_histories[key] = history
+        self._hand_x_hist = hand_histories
 
         detected, conf = "none", 0.0
 
@@ -488,10 +655,14 @@ class VisionService:
                 detected, conf = "screen_cover", 0.8
                 break
 
-        if detected == "none" and len(self._hand_x_hist) >= 4:
-            xs = [x for _, x in self._hand_x_hist]
-            if _count_reversals(xs, WAVE_MIN_AMPLITUDE) >= MIN_REVERSALS:
-                detected, conf = "wave", 0.85
+        if detected == "none":
+            for history in self._hand_x_hist.values():
+                xs = [x for _, x in history]
+                if len(xs) < 4:
+                    continue
+                if _count_reversals(xs, WAVE_MIN_AMPLITUDE) >= MIN_REVERSALS:
+                    detected, conf = "wave", 0.85
+                    break
 
         if detected == "none":
             for g in top_gestures:
@@ -525,7 +696,9 @@ class VisionService:
 
         return GestureInfo(type=detected, confidence=round(conf, 2), hand_count=hand_count)
 
-    def _analyze_posture(self, face_res, pose_res, now: float) -> PostureInfo:
+    def _analyze_posture(
+        self, face_res, pose_res, now: float, frame_width: int = 1, frame_height: int = 1
+    ) -> PostureInfo:
         head_angle = None
         if face_res.facial_transformation_matrixes:
             head_angle = round(
@@ -546,7 +719,10 @@ class VisionService:
 
             dx, dy = r_sh.x - l_sh.x, r_sh.y - l_sh.y
             if abs(dx) > 1e-6:
-                shoulder_alignment = round(math.degrees(math.atan2(dy, dx)) - 180.0, 1)
+                shoulder_alignment = round(
+                    math.degrees(math.atan2(dy * frame_height, dx * frame_width)) - 180.0,
+                    1,
+                )
                 if shoulder_alignment < -180:
                     shoulder_alignment += 360
 
@@ -606,15 +782,17 @@ class VisionService:
     def _analyze_events(self, faces: FacesInfo, env: EnvironmentInfo, now: float) -> EventsInfo:
         appeared = disappeared = False
         if faces.detected != self._face_present:
-            if now - self._face_changed_at > FACE_DEBOUNCE_SEC:
+            if self._face_changed_at is None:
+                self._face_changed_at = now
+            elif now - self._face_changed_at > FACE_DEBOUNCE_SEC:
                 if faces.detected:
                     appeared = True
                 else:
                     disappeared = True
                 self._face_present = faces.detected
-                self._face_changed_at = now
+                self._face_changed_at = None
         else:
-            self._face_changed_at = now
+            self._face_changed_at = None
 
         return EventsInfo(
             ghost=faces.detected and env.light == "very_dark",
