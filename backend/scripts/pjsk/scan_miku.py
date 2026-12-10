@@ -39,5 +39,7 @@ for i, (url, sid) in enumerate(targets):
                 lines.append({"scenario": sid, "voice": v["VoiceId"], "text": d["Body"].replace("\n", ""), "url": f"{B}/sound/scenario/voice/{sid}/{v['VoiceId']}.wav"})
     if i % 100 == 0:
         print(i, "lines", len(lines), "failed", failed, flush=True)
+if failed:
+    sys.exit(f"SCAN_FAILED {failed} of {len(targets)} scenarios")
 json.dump(lines, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=0)
 print("SCAN_DONE lines", len(lines), "failed", failed, flush=True)

@@ -49,8 +49,9 @@ class EmbeddingService:
             raise
 
     def _start_server(self) -> None:
-        exe = find_server_exe()
-        if exe is None:
+        server_exe = os.getenv("LLAMA_SERVER_EXE")
+        exe = Path(server_exe) if server_exe else find_server_exe()
+        if exe is None or not exe.exists():
             raise EmbeddingServiceError("llama-server 실행파일을 찾을 수 없습니다")
         if not self.gguf_path.exists():
             raise EmbeddingServiceError(f"임베딩 GGUF가 없습니다: {self.gguf_path}")
