@@ -22,6 +22,7 @@ def download_model():
         print("\nNote: Gemma 4 is Apache 2.0 licensed. If download fails, check network or HuggingFace access.")
         print(f"1. Go to https://huggingface.co/{MODEL_ID}")
         print("2. Run 'huggingface-cli login' in terminal if authentication is required")
+        raise SystemExit(1) from e
 
 
 if __name__ == "__main__":

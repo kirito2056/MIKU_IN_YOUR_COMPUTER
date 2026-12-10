@@ -27,7 +27,7 @@ class GestureInfo(BaseModel):
 
 class PostureInfo(BaseModel):
     type: Literal[
-        "normal", "forward_head", "slouching", "leaning_left", "leaning_right"
+        "unknown", "normal", "forward_head", "slouching", "leaning_left", "leaning_right"
     ]
     head_angle: Optional[float] = None
     shoulder_alignment: Optional[float] = None
@@ -122,6 +122,7 @@ def generate_eye1_summary(eye1: "Eye1Schema") -> str:
         parts.append(gesture_map.get(eye1.gesture.type, eye1.gesture.type))
 
     posture_map = {
+        "unknown": "자세 관측 불가",
         "forward_head": "거북목",
         "slouching": "구부정한 자세",
         "leaning_left": "왼쪽으로 기울임",
