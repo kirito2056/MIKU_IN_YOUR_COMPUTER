@@ -95,7 +95,7 @@ Gemma 4 12B는 **이미지를 직접 보지 않고**, Vision AI가 뽑은 **구�
   - 백엔드가 로컬 실행이므로 프레임 HTTP 전송 없이 OpenCV로 웹캠 직접 캡처.
   - 스키마: `backend/schemas/vision.py` (Eye1Schema, vision_schema.md 기준).
   - API: `POST /api/vision/start`(`?camera_index=`) · `POST /api/vision/stop` · `POST /api/vision/cameras`(사용 가능한 카메라 목록, 훑은 뒤 캡처 복구) · `GET /api/vision/preview`(MJPEG 미리보기) · `GET /api/vision/state`. 모니터 페이지 `GET /vision` (`backend/static/vision_monitor.html`)을 포함해 모두 HTTP Basic 인증이 필요하다. 사용자 이름 `miku`, 비밀번호 `VISION_API_TOKEN`으로 로그인한다. 비밀값이 없으면 503이며, 다른 OS 계정이 읽을 수 없는 설정에 충분히 긴 임의 ASCII 값을 보관한다. 제어 API 3개는 `X-Miku-Client: 1` 헤더도 필요하다. 카메라 훑기와 재시작 중 들어온 시작·정지 요청은 뒤이어 처리한다.
-  - 환경변수: `VISION_AUTOSTART=true`면 서버 기동 시 자동 시작, `VISION_CAMERA_INDEX`(기본 0)/`VISION_FPS`(기본 15)/`VISION_MODEL_DIR`(기본 `backend/models/mediapipe`).
+  - 환경변수: `VISION_AUTOSTART=true`면 서버 기동 시 자동 시작, `VISION_CAMERA_INDEX`(기본 0)/`VISION_CAMERA_MAX_INDEX`(카메라 목록을 훑을 최대 인덱스, 기본 10. Linux는 실제 `/dev/video*` 장치를 먼저 찾는다)/`VISION_FPS`(기본 15, 숫자가 아니면 15)/`VISION_MODEL_DIR`(기본 `backend/models/mediapipe`). 신체가 검출되지 않으면 자세는 `unknown`(관측 불가)이다.
   - 채팅 연동: vision 실행 중 + 상태 5초 이내면 `현재 시각 맥락: [시각] 웹캠: ...` 을 유저 메시지 앞에 삽입 (REST `use_vision:false` / WS `"use_vision": false`로 끔).
   - 모델 다운로드: `cd backend && python scripts/download_vision_models.py` → `backend/models/mediapipe/*.task`.
   - 미구현(추후): 주인 얼굴 인식(`recognized_user`는 현재 None), 배경 변화 감지.

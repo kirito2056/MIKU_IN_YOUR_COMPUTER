@@ -81,9 +81,10 @@ docker compose exec postgres psql -U miku -d miku -c "\dt"
 ### DB 초기화 (데이터 전부 삭제)
 
 ```powershell
-docker compose down -v
-python scripts/dev_db.py
+python scripts/dev_db.py --reset
 ```
+
+`--reset`은 PostgreSQL 컨테이너와 Compose가 관리하는 데이터 볼륨만 지우고 다시 만든다. 다른 서비스와 볼륨은 그대로 둔다.
 
 ---
 
@@ -117,6 +118,8 @@ Docker Desktop을 쓰지 않을 때만 [PostgreSQL 17 Windows 설치](https://ww
 - `apply_schema.py`는 적용한 파일의 체크섬을 `schema_migrations.checksum`에 기록한다
 - 이미 적용된 파일의 내용이 바뀌면 실패한다. 기존 DB에 반영할 변경은 새 번호 파일로 추가한다
 - 의도한 변경(새 DB 전용 정리 등)이면 `--accept-changed`로 체크섬만 갱신한다
+- `013_fact_unique.sql`은 중복 사실 중 임베딩이 있는 최신 행을, 임베딩이 모두 없으면 최신 행을 남긴다. 이미 013을 적용한 DB는 체크섬 변경 목록을 검토한 뒤 `--accept-changed`로 기록을 갱신한다. 이전 버전이 이미 지운 행은 복구되지 않는다.
+- `apply_schema.py --dry-run`도 체크섬을 비교해 바뀐 파일을 `changed`로 표시하고, `--force`나 `--accept-changed`가 없으면 종료 코드 1을 반환한다. 접속 로그에는 실제 연결의 호스트·포트·DB 이름만 출력한다.
 - `014_drop_unused.sql`은 삭제 후보 테이블에 `ACCESS EXCLUSIVE` 잠금을 잡은 뒤 비었는지 검사한다. 초기 사용자 정리에서는 해당 사용자 행과 기본 성장 수치 행도 검사 전에 잠근다. 이미 014를 적용한 DB는 체크섬 변경 목록을 검토한 뒤 `python db/apply_schema.py --accept-changed`로 기록을 갱신할 수 있다.
 
 ## 벡터 검색

@@ -7,7 +7,8 @@
 ## 2. 자동화 테스트
 
 ### 단위 테스트 (`backend/tests/`)
-- `backend`에서 `python -m unittest discover -s tests`로 실행한다. pytest가 설치된 환경에서는 `python -m pytest tests -q -p no:cacheprovider`도 쓸 수 있다. 두 명령 모두 모델·DB·웹캠 없이 실행한다.
+- `backend`에서 `python -m pytest tests -q -p no:cacheprovider`로 실행한다. 모델·DB·웹캠 없이 실행한다. `test_fix_*.py`에는 pytest 형식의 함수 테스트가 많아 `python -m unittest discover -s tests`는 `unittest.TestCase` 테스트만 실행한다.
+- 일부 테스트는 Node.js로 Electron 메인 프로세스(`test_fix_06_electron.py`), 비전 모니터(`test_fix_14_vision_monitor.py`), 오디오 유틸(`test_fix_31_audio.py`)을 모의 실행한다. Node.js가 없으면 건너뛴다. `test_fix_18_compose.py`는 PyYAML이 없으면 건너뛴다.
 - `requirements.txt`에 있는 `httpx`는 REST와 WebSocket을 프로세스 안에서 검사하는 FastAPI `TestClient`의 의존성이다.
 - `test_idle_service.py`: 유휴 선제 발화 판정 — 시간대(자정 넘김 포함)·하루 경계(05:00)·침묵·시간당/하루 상한·답 없는 발화·트리거별 하루 1회
 - `test_idle_ws.py`: 가짜 LLM으로 `/ws/chat` 선제 발화 메시지 순서, 디버그 엔드포인트 헤더 검사, 연결 종료 시 등록 해제
