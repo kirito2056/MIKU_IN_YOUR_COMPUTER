@@ -1,14 +1,15 @@
 import argparse
+import asyncio
 import io
 import os
 import sys
-import threading
 from pathlib import Path
 from typing import Optional
 
 SOVITS_ROOT = Path(__file__).resolve().parents[1] / "models" / "GPT-SoVITS-v3"
 
 OGG_WRITE_BLOCK = 4096
+INFER_QUEUE_TIMEOUT = 120.0
 
 LANGUAGE_ALIASES = {
     "zh": "all_zh",
@@ -39,15 +40,16 @@ os.environ["sovits_path"] = args.sovits
 os.environ["language"] = "zh_CN"
 sys.argv = [sys.argv[0]]
 
+import anyio
 import soundfile as sf
 import uvicorn
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 import inference_webui as webui
 
 app = FastAPI()
-infer_lock = threading.Lock()
+infer_lock = asyncio.Lock()
 
 
 def language_label(code: str) -> Optional[str]:
@@ -58,22 +60,24 @@ def language_label(code: str) -> Optional[str]:
     return None
 
 
-def synthesize(text: str, text_language: str, refer_wav_path: str, prompt_text: str, prompt_language: str) -> bytes:
-    with infer_lock:
-        result = None
-        for result in webui.get_tts_wav(
-            ref_wav_path=refer_wav_path,
-            prompt_text=prompt_text,
-            prompt_language=prompt_language,
-            text=text,
-            text_language=text_language,
-            how_to_cut=webui.i18n("按标点符号切"),
-            sample_steps=args.sample_steps,
-        ):
-            pass
+def synthesize(text: str, text_language: str, refer_wav_path: str, prompt_text: str, prompt_language: str):
+    result = None
+    for result in webui.get_tts_wav(
+        ref_wav_path=refer_wav_path,
+        prompt_text=prompt_text,
+        prompt_language=prompt_language,
+        text=text,
+        text_language=text_language,
+        how_to_cut=webui.i18n("按标点符号切"),
+        sample_steps=args.sample_steps,
+    ):
+        pass
     if result is None:
         raise RuntimeError("합성 결과가 비어 있습니다.")
-    sr, audio = result
+    return result
+
+
+def encode_ogg(sr, audio) -> bytes:
     buf = io.BytesIO()
     with sf.SoundFile(buf, "w", samplerate=sr, channels=1, format="OGG", subtype="VORBIS") as f:
         for i in range(0, len(audio), OGG_WRITE_BLOCK):
@@ -81,8 +85,15 @@ def synthesize(text: str, text_language: str, refer_wav_path: str, prompt_text: 
     return buf.getvalue()
 
 
+async def cancel_on_disconnect(request: Request, scope: anyio.CancelScope) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+    scope.cancel()
+
+
 @app.get("/")
-def tts(
+async def tts(
+    request: Request,
     text: Optional[str] = Query(None),
     text_language: str = Query("ja"),
     refer_wav_path: Optional[str] = Query(None),
@@ -95,10 +106,32 @@ def tts(
     prompt_label = language_label(prompt_language)
     if text_label is None or prompt_label is None:
         return JSONResponse({"message": "지원하지 않는 언어"}, status_code=400)
+    owns_lock = False
     try:
-        data = synthesize(text, text_label, refer_wav_path, prompt_text, prompt_label)
+        with anyio.move_on_after(INFER_QUEUE_TIMEOUT) as wait_scope:
+            async with anyio.create_task_group() as watchers:
+                watchers.start_soon(cancel_on_disconnect, request, wait_scope)
+                await infer_lock.acquire()
+                owns_lock = True
+                watchers.cancel_scope.cancel()
+        if anyio.current_time() >= wait_scope.deadline:
+            return JSONResponse({"message": "합성 대기 시간이 초과되었습니다."}, status_code=503)
+        if wait_scope.cancel_called or await request.is_disconnected():
+            return Response(status_code=499)
+
+        loop = asyncio.get_running_loop()
+        work = loop.run_in_executor(
+            None, synthesize, text, text_label, refer_wav_path, prompt_text, prompt_label
+        )
+        work.add_done_callback(lambda _: infer_lock.release())
+        owns_lock = False
+        sr, audio = await asyncio.shield(work)
+        data = await asyncio.to_thread(encode_ogg, sr, audio)
     except Exception as e:
         return JSONResponse({"message": str(e)}, status_code=500)
+    finally:
+        if owns_lock:
+            infer_lock.release()
     return Response(content=data, media_type="audio/ogg")
 
 

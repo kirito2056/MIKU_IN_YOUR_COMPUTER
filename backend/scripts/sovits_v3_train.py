@@ -16,6 +16,10 @@ PYTHONPATH = os.pathsep.join([str(SOVITS_ROOT), str(SOVITS_ROOT / "GPT_SoVITS")]
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", required=True)
+    parser.add_argument(
+        "--manifest-format", choices=("auto", "text", "text-unit"), default="auto",
+        help="Use text for path|text, text-unit for path|text|unit, or auto to recognize story collector rows.",
+    )
     parser.add_argument("--exp-name", default="miku_pjsk")
     parser.add_argument("--speaker", default="miku")
     parser.add_argument("--language", default="ja")
@@ -32,21 +36,35 @@ def parse_args() -> argparse.Namespace:
 
 def build_filelist(args: argparse.Namespace, opt_dir: Path) -> Path:
     out = opt_dir / "filelist.list"
+    manifest = Path(args.manifest)
+    manifest_format = getattr(args, "manifest_format", "auto")
     kept, dropped = [], 0
-    for line in Path(args.manifest).read_text(encoding="utf-8").splitlines():
+    for line in manifest.read_text(encoding="utf-8").splitlines():
         if "|" not in line:
             continue
-        path, text = line.split("|")[:2]
+        path, text = line.split("|", 1)
+        transcript, separator, unit = text.rpartition("|")
+        collector_row = manifest.name == "story_manifest.list" or (
+            "__" in Path(path).stem and unit == Path(path).stem.rsplit("_", 1)[-1]
+        )
+        if separator and (manifest_format == "text-unit" or (manifest_format == "auto" and collector_row)):
+            text = transcript
         text = text.strip()
         if not text or not Path(path).exists():
             dropped += 1
             continue
-        info = sf.info(path)
-        duration = info.frames / info.samplerate
+        try:
+            info = sf.info(path)
+            duration = info.frames / info.samplerate
+        except (RuntimeError, OSError, ValueError, ZeroDivisionError):
+            dropped += 1
+            continue
         if not args.min_sec <= duration <= args.max_sec:
             dropped += 1
             continue
         kept.append(f"{Path(path).resolve()}|{args.speaker}|{args.language}|{text}")
+    if not kept:
+        raise ValueError("No valid audio files remain after filtering")
     out.write_text("\n".join(kept) + "\n", encoding="utf-8")
     print(f"filelist: kept={len(kept)} dropped={dropped} -> {out}", flush=True)
     return out
@@ -126,7 +144,10 @@ def train_s1(args: argparse.Namespace, opt_dir: Path) -> None:
 
 def main() -> None:
     args = parse_args()
-    steps = set(args.steps.split(","))
+    steps = {step.strip() for step in args.steps.split(",")}
+    unknown_steps = steps - {"prep", "1a", "1b", "1c", "s2", "s1"}
+    if unknown_steps:
+        raise ValueError(f"Unknown steps: {', '.join(repr(step) for step in sorted(unknown_steps))}")
     opt_dir = SOVITS_ROOT / "logs" / args.exp_name
     opt_dir.mkdir(parents=True, exist_ok=True)
     filelist = opt_dir / "filelist.list"

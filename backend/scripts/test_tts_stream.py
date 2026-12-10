@@ -12,17 +12,22 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 
 def test_tts(
     text: str,
-    base_url: str = "http://127.0.0.1:9880",
+    base_url: str = None,
     streaming: bool = True,
     ref_path: str = None,
     prompt_text: str = None,
     output_file: str = None,
+    text_language: str = None,
 ):
-    service = TTSService(
-        base_url=base_url.rstrip("/"),
-        ref_wav_path=ref_path,
-        prompt_text=prompt_text,
-    )
+    service = TTSService.from_env()
+    if base_url is not None:
+        service.base_url = base_url.rstrip("/")
+    if ref_path is not None:
+        service.ref_wav_path = ref_path
+    if prompt_text is not None:
+        service.prompt_text = prompt_text
+    if text_language is not None:
+        service.text_language = text_language
 
     if not service.is_configured():
         print("⚠️ 참조 음원을 찾을 수 없습니다. voice/datasets/asr/sliced.list 확인")
@@ -45,6 +50,8 @@ def test_tts(
                 print(f"\r   수신 중... {total:,} bytes", end="", flush=True)
 
         audio_data = b"".join(chunks)
+        if not audio_data:
+            raise TTSServiceError("수신한 오디오가 비어 있습니다.")
         print(f"\n✅ 수신 완료: {len(audio_data):,} bytes")
 
         if output_file:
@@ -80,23 +87,24 @@ def main():
     parser.add_argument(
         "text",
         nargs="?",
-        default="こんにちは、初音ミクです。よろしくね。",
         help="합성할 텍스트 (기본: 일어 인사)",
     )
-    parser.add_argument("-u", "--url", default="http://127.0.0.1:9880", help="API Base URL")
+    parser.add_argument("-u", "--url", help="API Base URL")
     parser.add_argument("--no-stream", action="store_true", help="스트리밍 비활성화 (wav 전체)")
     parser.add_argument("-o", "--output", help="출력 파일 경로")
     parser.add_argument("-r", "--ref", help="참조 오디오 경로 (기본: sliced.list 첫 줄)")
     parser.add_argument("-pt", "--prompt-text", help="참조 오디오 텍스트")
+    parser.add_argument("--text-language", help="합성 언어 (기본 인사: ja, 입력 텍스트: TTS_TEXT_LANGUAGE 또는 ko)")
     args = parser.parse_args()
 
     return test_tts(
-        text=args.text,
-        base_url=args.url.rstrip("/"),
+        text=args.text if args.text is not None else "こんにちは、初音ミクです。よろしくね。",
+        base_url=args.url,
         streaming=not args.no_stream,
         ref_path=args.ref,
         prompt_text=args.prompt_text,
         output_file=args.output,
+        text_language=args.text_language or ("ja" if args.text is None else None),
     )
 
 
