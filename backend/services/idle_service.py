@@ -5,7 +5,11 @@ import sys
 from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
+from time import monotonic
 from typing import Deque, Dict, List, Mapping, Optional, Sequence, Tuple
+
+_STARTED_AT = datetime.now()
+_STARTED_MONOTONIC = monotonic()
 
 DAY_START_HOUR = 5
 
@@ -71,10 +75,10 @@ TRIGGERS: Tuple[IdleTrigger, ...] = (
     IdleTrigger(
         id="lunch",
         situation=(
-            "지금은 {clock}, 점심시간이야. 마스터가 밥 얘기를 안 했어. "
-            "밥은 먹었는지 묻고, 거르지 말라고 잔소리하듯 챙겨줘."
+            "지금은 {clock}, 점심시간이야. 마스터가 오늘 점심 얘기를 했다면 그 말에 맞춰 챙겨줘. "
+            "먹었는지 모르면 점심은 먹었냐고 묻고, 거르지 말라고 잔소리하듯 챙겨줘."
         ),
-        cue="(지금은 {clock}, 점심시간이다. 마스터는 밥 얘기 없이 계속 화면만 보고 있다)",
+        cue="(지금은 {clock}, 점심시간이다)",
         memory_query="좋아하는 음식 점심",
         start=time(12, 0),
         end=time(13, 30),
@@ -84,10 +88,10 @@ TRIGGERS: Tuple[IdleTrigger, ...] = (
     IdleTrigger(
         id="dinner",
         situation=(
-            "지금은 {clock}, 저녁 먹을 시간이야. 마스터가 밥 얘기를 안 했어. "
-            "저녁은 챙겨 먹었는지 묻고, 대충 때우지 말라고 챙겨줘."
+            "지금은 {clock}, 저녁 먹을 시간이야. 마스터가 오늘 저녁 얘기를 했다면 그 말에 맞춰 챙겨줘. "
+            "먹었는지 모르면 저녁은 먹었냐고 묻고, 대충 때우지 말라고 챙겨줘."
         ),
-        cue="(지금은 {clock}, 저녁 먹을 시간이다. 마스터는 밥 얘기 없이 계속 화면만 보고 있다)",
+        cue="(지금은 {clock}, 저녁 먹을 시간이다)",
         memory_query="좋아하는 음식 저녁",
         start=time(18, 0),
         end=time(19, 30),
@@ -165,6 +169,9 @@ class ActivityState:
     face: Optional[bool] = None
     face_absent_since: Optional[datetime] = None
     absent_since: Optional[datetime] = None
+    last_face_at: Optional[datetime] = None
+    input_observed_at: Optional[datetime] = None
+    return_input_after: Optional[datetime] = None
 
 
 @dataclass(frozen=True)
@@ -195,6 +202,31 @@ class IdleState:
         self.last_miku_at = now
 
 
+class _ClockTime(datetime):
+    elapsed_at: datetime
+
+    @classmethod
+    def with_elapsed(cls, value: datetime, elapsed_at: datetime) -> _ClockTime:
+        result = cls.combine(value.date(), value.timetz())
+        result.elapsed_at = elapsed_at
+        return result
+
+
+def _elapsed_at(value: datetime) -> datetime:
+    return getattr(value, "elapsed_at", value)
+
+
+def _elapsed_s(now: datetime, earlier: datetime) -> float:
+    return (_elapsed_at(now) - _elapsed_at(earlier)).total_seconds()
+
+
+def _shift_time(value: datetime, delta: timedelta) -> datetime:
+    shifted = value + delta
+    if hasattr(value, "elapsed_at"):
+        return _ClockTime.with_elapsed(shifted, _elapsed_at(value) + delta)
+    return shifted
+
+
 def logical_day(now: datetime):
     return (now - timedelta(hours=DAY_START_HOUR)).date()
 
@@ -207,18 +239,16 @@ def in_window(now: datetime, start: time, end: time) -> bool:
 
 
 def _last_activity(state: IdleState) -> Optional[datetime]:
-    times = [t for t in (state.last_user_at, state.last_miku_at) if t is not None]
-    return max(times) if times else None
+    return _later(state.last_user_at, state.last_miku_at)
 
 
 def _quiet_reason(now: datetime, state: IdleState, policy: IdlePolicy) -> Optional[str]:
     if state.unanswered >= policy.max_unanswered:
         return "unanswered"
     last = _last_activity(state)
-    if last is not None and (now - last).total_seconds() < policy.min_quiet_s:
+    if last is not None and _elapsed_s(now, last) < policy.min_quiet_s:
         return "recent_activity"
-    hour_ago = now - timedelta(hours=1)
-    if sum(1 for t, _ in state.history if t > hour_ago) >= policy.max_per_hour:
+    if sum(1 for t, _ in state.history if _elapsed_s(now, t) < 3600) >= policy.max_per_hour:
         return "hourly_limit"
     today = logical_day(now)
     if sum(1 for t, _ in state.history if logical_day(t) == today) >= policy.max_per_day:
@@ -241,10 +271,10 @@ def blocked_reason(now: datetime, state: IdleState, policy: IdlePolicy, busy: bo
 def trigger_ready(now: datetime, state: IdleState, trigger: IdleTrigger) -> bool:
     if not in_window(now, trigger.start, trigger.end):
         return False
-    quiet = (now - _last_activity(state)).total_seconds()
+    quiet = _elapsed_s(now, _last_activity(state))
     if quiet < trigger.min_quiet_s:
         return False
-    if (now - state.last_user_at).total_seconds() > trigger.active_within_s:
+    if _elapsed_s(now, state.last_user_at) > trigger.active_within_s:
         return False
     if trigger.once_per_day:
         today = logical_day(now)
@@ -271,57 +301,76 @@ def find_trigger(trigger_id: str, triggers: Sequence[IdleTrigger] = TRIGGERS) ->
 
 def _later(*times: Optional[datetime]) -> Optional[datetime]:
     known = [t for t in times if t is not None]
-    return max(known) if known else None
+    return max(known, key=_elapsed_at) if known else None
 
 
-def _is_away(sample: ActivitySample, face_absent_since: Optional[datetime], policy: IdlePolicy) -> bool:
+def _is_away(sample: ActivitySample, state: ActivityState, policy: IdlePolicy) -> bool:
     input_idle, face = sample.input_idle_s, sample.face
     if face is True:
         return False
-    face_absent_s = (
-        (sample.now - face_absent_since).total_seconds() if face_absent_since is not None else 0.0
-    )
-    if input_idle is None:
-        return face is False and face_absent_s >= policy.away_s
-    if input_idle < policy.away_s:
+    if state.last_input_at is not None and _elapsed_s(sample.now, state.last_input_at) < policy.away_s:
         return False
-    return face is None or face_absent_s >= min(policy.face_absent_s, policy.away_s)
+    if face is None:
+        return state.last_face_at is None or _elapsed_s(sample.now, state.last_face_at) >= policy.away_s
+    threshold = policy.away_s if input_idle is None else min(policy.face_absent_s, policy.away_s)
+    return state.face_absent_since is not None and _elapsed_s(sample.now, state.face_absent_since) >= threshold
 
 
 def next_activity(
     prev: ActivityState, sample: ActivitySample, policy: IdlePolicy
 ) -> Tuple[ActivityState, Optional[ActivityEvent]]:
     now, input_idle, face = sample.now, sample.input_idle_s, sample.face
-    last_input = now - timedelta(seconds=input_idle) if input_idle is not None else None
+    last_input = _shift_time(now, timedelta(seconds=-input_idle)) if input_idle is not None else None
     if face is False:
         face_absent_since = prev.face_absent_since if prev.face is False and prev.face_absent_since else now
     else:
         face_absent_since = None
-    base = replace(prev, last_input_at=last_input, face=face, face_absent_since=face_absent_since)
+    streak = prev.streak_start
+    observed_at = prev.input_observed_at or prev.since
+    if observed_at is not None and _elapsed_s(now, observed_at) >= policy.focus_break_s:
+        streak = None
+    base = replace(
+        prev,
+        last_input_at=last_input or prev.last_input_at,
+        input_observed_at=now if input_idle is not None else prev.input_observed_at,
+        streak_start=streak,
+        face=face,
+        last_face_at=now if face is True else prev.last_face_at,
+        face_absent_since=face_absent_since,
+    )
 
     if input_idle is None and face is None:
         since = prev.since if prev.mode == UNKNOWN else now
-        return replace(base, mode=UNKNOWN, since=since, streak_start=None, absent_since=None), None
+        return replace(base, mode=UNKNOWN, since=since), None
 
-    if prev.mode == AWAY:
-        typed = last_input is not None and (prev.since is None or last_input > prev.since)
-        seen = prev.face is False and face is True
+    if prev.mode == AWAY or prev.absent_since is not None:
+        cutoff = prev.return_input_after or prev.since
+        typed = last_input is not None and (cutoff is None or _elapsed_s(last_input, cutoff) > 0)
+        seen = prev.face is not True and face is True
         if not (typed or seen):
-            return base, None
-        away_s = (now - (prev.absent_since or prev.since or now)).total_seconds()
-        returned = replace(base, mode=ACTIVE, since=now, streak_start=now, absent_since=None)
+            since = prev.since if prev.mode == AWAY else now
+            return replace(base, mode=AWAY, since=since), None
+        away_s = _elapsed_s(now, prev.absent_since or prev.since or now)
+        streak = now if input_idle is not None and input_idle < policy.focus_break_s else None
+        returned = replace(
+            base, mode=ACTIVE, since=now, streak_start=streak, absent_since=None, return_input_after=None
+        )
         return returned, ActivityEvent(RETURN_ID, max(0.0, away_s))
 
-    if _is_away(sample, face_absent_since, policy):
-        absent_since = _later(last_input, face_absent_since) or now
-        return replace(base, mode=AWAY, since=now, streak_start=None, absent_since=absent_since), None
+    if _is_away(sample, base, policy):
+        absent_since = _later(base.last_input_at, base.last_face_at, face_absent_since) or now
+        return replace(
+            base, mode=AWAY, since=now, streak_start=None, absent_since=absent_since, return_input_after=now
+        ), None
 
-    streak = prev.streak_start
-    if input_idle is None or input_idle >= policy.focus_break_s:
+    input_break = input_idle is not None and input_idle >= policy.focus_break_s
+    if input_break:
         streak = None
     elif streak is None:
         streak = last_input
-    focused = streak is not None and (now - streak).total_seconds() >= policy.focus_s
+    focused = streak is not None and (
+        prev.mode == FOCUSED if last_input is None else _elapsed_s(last_input, streak) >= policy.focus_s
+    )
     mode = FOCUSED if focused else ACTIVE
     state = replace(
         base,
@@ -330,26 +379,30 @@ def next_activity(
         streak_start=streak,
         absent_since=None,
     )
-    if prev.mode == FOCUSED and not focused and prev.streak_start is not None:
-        end = prev.last_input_at or now
-        return state, ActivityEvent(FOCUS_END_ID, max(0.0, (end - prev.streak_start).total_seconds()))
+    if prev.mode == FOCUSED and input_break and prev.streak_start is not None:
+        end = prev.last_input_at or last_input
+        return state, ActivityEvent(FOCUS_END_ID, max(0.0, _elapsed_s(end, prev.streak_start)))
     return state, None
 
 
 def forced_activity(prev: ActivityState, mode: str, now: datetime, minutes: float) -> ActivityState:
-    ago = now - timedelta(minutes=minutes)
+    ago = _shift_time(now, timedelta(minutes=-minutes))
     if mode == AWAY:
         return replace(
             prev,
             mode=AWAY,
-            since=now + timedelta(seconds=FORCE_GRACE_S),
+            since=now,
+            return_input_after=_shift_time(now, timedelta(seconds=FORCE_GRACE_S)),
             streak_start=None,
             absent_since=ago,
         )
     if mode == FOCUSED:
-        return replace(prev, mode=FOCUSED, since=now, streak_start=ago, absent_since=None)
+        return replace(
+            prev, mode=FOCUSED, since=now, streak_start=ago, absent_since=None,
+            input_observed_at=None, return_input_after=None,
+        )
     if mode == ACTIVE:
-        return replace(prev, mode=ACTIVE, since=now, streak_start=None, absent_since=None)
+        return replace(prev, mode=ACTIVE, since=now, streak_start=None, absent_since=None, return_input_after=None)
     raise ValueError(f"알 수 없는 활동 상태: {mode}")
 
 
@@ -377,7 +430,7 @@ def reaction_blocked_reason(
     if trigger.id != RETURN_ID:
         return _quiet_reason(now, state, policy)
     returns = [t for t, tid in state.history if tid == RETURN_ID]
-    if any((now - t).total_seconds() < policy.return_min_gap_s for t in returns):
+    if any(_elapsed_s(now, t) < policy.return_min_gap_s for t in returns):
         return "return_gap"
     today = logical_day(now)
     if sum(1 for t in returns if logical_day(t) == today) >= policy.max_returns_per_day:
@@ -413,7 +466,7 @@ def _fill(
     last = _last_activity(state) or state.connected_at
     return template.format(
         clock=describe_clock(now),
-        quiet=describe_duration((now - last).total_seconds()),
+        quiet=describe_duration(_elapsed_s(now, last)),
         **(values or {}),
     )
 
@@ -430,7 +483,7 @@ def render_cue(
     return _fill(trigger.cue, now, state, values)
 
 
-def _parse_fake_now(raw: str) -> Optional[datetime]:
+def _parse_fake_now(raw: str, started_at: Optional[datetime] = None) -> Optional[datetime]:
     raw = raw.strip()
     if not raw:
         return None
@@ -440,17 +493,27 @@ def _parse_fake_now(raw: str) -> Optional[datetime]:
         except ValueError:
             continue
         if fmt == "%H:%M":
-            parsed = datetime.combine(datetime.now().date(), parsed.time())
+            parsed = datetime.combine((started_at or datetime.now()).date(), parsed.time())
         return parsed
     raise ValueError(f"IDLE_FAKE_NOW 형식 오류: {raw!r} (예: 2026-10-13 02:30 또는 02:30)")
 
 
 class IdleClock:
-    def __init__(self, fake_now: Optional[datetime] = None):
-        self._offset = fake_now - datetime.now() if fake_now is not None else timedelta(0)
+    def __init__(
+        self,
+        fake_now: Optional[datetime] = None,
+        *,
+        started_at: Optional[datetime] = None,
+        started_monotonic: Optional[float] = None,
+    ):
+        self._fake = fake_now is not None
+        self._started_at = fake_now if self._fake else (started_at or datetime.now())
+        self._started_monotonic = monotonic() if started_monotonic is None else started_monotonic
 
     def now(self) -> datetime:
-        return datetime.now() + self._offset
+        elapsed_at = self._started_at + timedelta(seconds=monotonic() - self._started_monotonic)
+        civil_now = elapsed_at if self._fake else datetime.now()
+        return _ClockTime.with_elapsed(civil_now, elapsed_at)
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -459,19 +522,26 @@ def _env_flag(name: str, default: bool) -> bool:
 
 def _env_seconds(name: str, default: float) -> float:
     raw = os.getenv(name, "").strip()
-    return float(raw) if raw else default
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
 
 
 def load_policy() -> IdlePolicy:
-    base = IdlePolicy()
-    return IdlePolicy(
+    base = IdlePolicy(
         enabled=_env_flag("IDLE_ENABLED", True),
         activity_enabled=_env_flag("IDLE_ACTIVITY", True),
+        focus_end_talk=_env_flag("IDLE_FOCUS_END_TALK", True),
+    )
+    if not base.enabled and not base.activity_enabled:
+        return base
+    return replace(
+        base,
         away_s=_env_seconds("IDLE_AWAY_S", base.away_s),
         focus_s=_env_seconds("IDLE_FOCUS_S", base.focus_s),
         focus_break_s=_env_seconds("IDLE_FOCUS_BREAK_S", base.focus_break_s),
         return_greet_s=_env_seconds("IDLE_RETURN_GREET_S", base.return_greet_s),
-        focus_end_talk=_env_flag("IDLE_FOCUS_END_TALK", True),
     )
 
 
@@ -505,7 +575,11 @@ _clock: Optional[IdleClock] = None
 def get_idle_clock() -> IdleClock:
     global _clock
     if _clock is None:
-        _clock = IdleClock(_parse_fake_now(os.getenv("IDLE_FAKE_NOW", "")))
+        _clock = IdleClock(
+            _parse_fake_now(os.getenv("IDLE_FAKE_NOW", ""), _STARTED_AT),
+            started_at=_STARTED_AT,
+            started_monotonic=_STARTED_MONOTONIC,
+        )
     return _clock
 
 
@@ -527,12 +601,15 @@ def active_sessions() -> List:
 def state_snapshot(now: datetime, state: IdleState, policy: IdlePolicy, busy: bool) -> Dict:
     trigger = choose_trigger(now, state, policy, busy=busy)
     activity = state.activity
+    streak_end = activity.last_input_at
+    if activity.mode == FOCUSED and activity.input_observed_at is None:
+        streak_end = activity.since
 
     def fmt(t: Optional[datetime]) -> Optional[str]:
         return t.isoformat(timespec="seconds") if t is not None else None
 
     def minutes_since(t: Optional[datetime]) -> Optional[float]:
-        return round((now - t).total_seconds() / 60, 1) if t is not None else None
+        return round(_elapsed_s(now, t) / 60, 1) if t is not None else None
 
     return {
         "activity": {
@@ -541,7 +618,10 @@ def state_snapshot(now: datetime, state: IdleState, policy: IdlePolicy, busy: bo
             "last_input_at": fmt(activity.last_input_at),
             "input_idle_min": minutes_since(activity.last_input_at),
             "face": activity.face,
-            "streak_min": minutes_since(activity.streak_start),
+            "streak_min": (
+                round(max(0.0, _elapsed_s(streak_end, activity.streak_start)) / 60, 1)
+                if streak_end is not None and activity.streak_start is not None else None
+            ),
             "away_min": minutes_since(activity.absent_since),
             "return_blocked": reaction_blocked_reason(now, state, policy, RETURN_TRIGGER, busy),
         },
