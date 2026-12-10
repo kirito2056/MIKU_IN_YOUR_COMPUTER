@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+from bisect import bisect_left
 from pathlib import Path
-from typing import Iterator, List, Dict, Optional, Tuple
+from typing import Iterator, List, Dict, Optional
 
 import requests
 
 from services.idle_service import PROACTIVE_HEADER
 from services.llama_server import BACKEND_DIR, ManagedServer, find_server_exe, health_ok, port_of
+from services.memory_service import EPISODES_HEADER, FACTS_HEADER
 from services.persona import MIKU_SYSTEM_PROMPT
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8080"
@@ -45,7 +47,8 @@ class LlamaCppService:
         self.server_url = server_url.rstrip("/")
         self.gguf_path = self._resolve_path(gguf_path)
         self.lora_path = self._resolve_path(lora_path) if lora_path else None
-        self.server_exe = Path(server_exe) if server_exe else find_server_exe()
+        executable = Path(server_exe) if server_exe else find_server_exe()
+        self.server_exe = executable.absolute() if executable is not None else None
         self.ctx_size = ctx_size
         self.n_parallel = max(1, n_parallel)
         self.n_gpu_layers = n_gpu_layers
@@ -128,17 +131,9 @@ class LlamaCppService:
             return self.ctx_size
         return n_ctx if n_ctx > 0 else self.ctx_size
 
-    def _prompt_tokens(
-        self, messages: List[Dict[str, str]], chat_template_kwargs: Optional[Dict] = None
-    ) -> int:
+    def _prompt_tokens(self, payload: Dict) -> int:
         rendered = requests.post(
-            f"{self.server_url}/apply-template",
-            json={
-                "messages": messages,
-                "add_generation_prompt": True,
-                "chat_template_kwargs": NO_THINKING if chat_template_kwargs is None else chat_template_kwargs,
-            },
-            timeout=TOKEN_COUNT_TIMEOUT_S,
+            f"{self.server_url}/apply-template", json=payload, timeout=TOKEN_COUNT_TIMEOUT_S
         )
         rendered.raise_for_status()
         prompt = rendered.json()["prompt"]
@@ -152,58 +147,81 @@ class LlamaCppService:
         r.raise_for_status()
         return len(r.json()["tokens"])
 
-    def _fit_context(
-        self,
-        messages: List[Dict[str, str]],
-        max_new_tokens: int,
-        chat_template_kwargs: Optional[Dict] = None,
-    ) -> Tuple[List[Dict[str, str]], int]:
+    @staticmethod
+    def _smaller_system_prompts(system: str) -> Iterator[str]:
+        for header in (EPISODES_HEADER, FACTS_HEADER):
+            before, heading, rest = system.partition(f"\n\n{header}\n")
+            if heading:
+                end = len(rest)
+                for next_header in (EPISODES_HEADER, "[미쿠의 속마음 —", PROACTIVE_HEADER):
+                    pos = rest.find(f"\n\n{next_header}")
+                    if pos != -1:
+                        end = min(end, pos)
+                entries, suffix = rest[:end], rest[end:]
+                while entries:
+                    entries = entries.rpartition("\n- ")[0]
+                    system = before + (heading + entries if entries else "") + suffix
+                    yield system
+        if system.startswith(MIKU_SYSTEM_PROMPT):
+            blocks = system[len(MIKU_SYSTEM_PROMPT):].split("\n\n")
+            for i in reversed(range(len(blocks))):
+                if blocks[i] and not blocks[i].startswith(PROACTIVE_HEADER):
+                    del blocks[i]
+                    suffix = "\n\n".join(blocks)
+                    if suffix and not suffix.startswith("\n"):
+                        suffix = "\n\n" + suffix
+                    yield MIKU_SYSTEM_PROMPT + suffix
+
+    def _fit_context(self, payload: Dict) -> None:
         remote_count_available = True
 
         def count(candidate: List[Dict[str, str]]) -> int:
             nonlocal remote_count_available
             if remote_count_available:
                 try:
-                    return self._prompt_tokens(candidate, chat_template_kwargs)
+                    return self._prompt_tokens({**payload, "messages": candidate})
                 except (requests.RequestException, KeyError, TypeError, ValueError):
                     remote_count_available = False
             return sum(len(m["content"].encode("utf-8")) for m in candidate) + (
                 MESSAGE_OVERHEAD_TOKENS * (len(candidate) + 1)
             )
 
-        head = 1 if messages and messages[0].get("role") == "system" else 0
-        fitted = list(messages)
         context_size = self._slot_context_size()
-        budget = context_size - max_new_tokens
-        prompt_tokens = count(fitted)
-        while prompt_tokens > budget:
-            if len(fitted) - head > 1:
-                remove = 1
-                if (
-                    fitted[head]["role"] == "user"
-                    and len(fitted) - head > 2
-                    and fitted[head + 1]["role"] == "assistant"
-                ):
-                    remove = 2
-                fitted = fitted[:head] + fitted[head + remove:]
-            elif head and fitted[0]["content"].startswith(MIKU_SYSTEM_PROMPT):
-                system = fitted[0]["content"]
-                blocks = system[len(MIKU_SYSTEM_PROMPT):].split("\n\n")
-                removable = [i for i, block in enumerate(blocks) if block and not block.startswith(PROACTIVE_HEADER)]
-                if not removable:
+        messages = payload["messages"]
+        reserve = max(1, payload["max_tokens"])
+
+        def remaining(candidate: List[Dict[str, str]]) -> int:
+            return context_size - count(candidate)
+
+        room = remaining(messages)
+        if room >= reserve:
+            return
+
+        system = messages[:1] if messages and messages[0]["role"] == "system" else []
+        starts = [len(system)] + [
+            i for i in range(len(system) + 1, len(messages)) if messages[i]["role"] == "user"
+        ]
+        latest = messages[starts[-1]:]
+        if len(starts) > 1:
+            room = remaining(system + latest)
+        if room < reserve and system:
+            for content in self._smaller_system_prompts(system[0]["content"]):
+                system = [{**system[0], "content": content}]
+                room = remaining(system + latest)
+                if room >= reserve:
                     break
-                del blocks[removable[-1]]
-                suffix = "\n\n".join(blocks)
-                if suffix and not suffix.startswith("\n"):
-                    suffix = "\n\n" + suffix
-                fitted[0] = {**fitted[0], "content": MIKU_SYSTEM_PROMPT + suffix}
-            else:
-                break
-            prompt_tokens = count(fitted)
-        available = context_size - prompt_tokens
-        if available < 1:
+        if room < 1:
             raise ContextLimitError("이번 발화가 모델의 컨텍스트 한도를 초과합니다. 발화를 줄여 주세요.")
-        return fitted, min(max_new_tokens, available)
+        if room < reserve:
+            payload["max_tokens"] = room
+            payload["messages"] = system + latest
+            return
+
+        first = bisect_left(
+            starts, reserve, hi=len(starts) - 1,
+            key=lambda start: remaining(system + messages[start:]),
+        )
+        payload["messages"] = system + messages[starts[first]:]
 
     def chat_messages(
         self,
@@ -216,10 +234,9 @@ class LlamaCppService:
         grammar: Optional[str] = None,
         **kwargs,
     ) -> str:
-        fitted, output_tokens = self._fit_context(messages, max_new_tokens, chat_template_kwargs)
         payload = {
-            "messages": fitted,
-            "max_tokens": output_tokens,
+            "messages": messages,
+            "max_tokens": max_new_tokens,
             "temperature": temperature,
             "top_p": top_p,
         }
@@ -232,6 +249,7 @@ class LlamaCppService:
         payload["chat_template_kwargs"] = (
             NO_THINKING if chat_template_kwargs is None else chat_template_kwargs
         )
+        self._fit_context(payload)
         for attempt in range(PARSE_FAILURE_RETRIES + 1):
             try:
                 r = requests.post(
@@ -274,10 +292,9 @@ class LlamaCppService:
         chat_template_kwargs: Optional[Dict] = None,
         **kwargs,
     ) -> Iterator[str]:
-        fitted, output_tokens = self._fit_context(messages, max_new_tokens, chat_template_kwargs)
         payload = {
-            "messages": fitted,
-            "max_tokens": output_tokens,
+            "messages": messages,
+            "max_tokens": max_new_tokens,
             "temperature": temperature,
             "top_p": top_p,
             "stream": True,
@@ -287,6 +304,7 @@ class LlamaCppService:
         }
         if self.lora_path is not None:
             payload["lora"] = FULL_LORA
+        self._fit_context(payload)
         for attempt in range(PARSE_FAILURE_RETRIES + 1):
             yielded = False
             error = None
