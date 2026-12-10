@@ -74,6 +74,18 @@ class RegradeTest(unittest.TestCase):
         self.assertEqual(self.run_main(failing), 1)
         self.assertEqual(self.run_main(episode_report(["예전에만 있던 질문"])), 1)
 
+    def test_scenarios_report_counts_missing_questions_and_sets_exit_code(self):
+        stale = {"scenarios": episode_report(["예전에만 있던 질문"])["runs"][0]}
+        result = run_eval.regrade(self.write(stale))["scenarios"]["episode"]
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["metrics"]["recall_total"], len(sc.EPISODE_RECALL))
+        self.assertTrue(all(c["missing"] for c in result["metrics"]["checks"]))
+        passing = {"scenarios": {"long_chat": {"passed": True, "metrics": {}, "turns": []}}}
+        failing = {"scenarios": {"long_chat": {"passed": False, "metrics": {}, "turns": []}}}
+        self.assertEqual(self.run_main(passing), 0)
+        self.assertEqual(self.run_main(failing), 1)
+        self.assertEqual(self.run_main(stale), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
