@@ -94,6 +94,7 @@ services:
       VISION_AUTOSTART: "false"
       IDLE_ENABLED: "${IDLE_ENABLED:-false}"
       IDLE_ACTIVITY: "false"
+      ALLOWED_ORIGINS: "${MIKU_ALLOWED_ORIGINS:-}"
     command:
       - sh
       - -ec
@@ -113,6 +114,23 @@ services:
         condition: service_healthy
       embed:
         condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    profiles: ["server"]
+    build:
+      context: ./frontend
+      dockerfile: web/Dockerfile
+      args:
+        VITE_BACKEND_WS_URL: ${MIKU_WEB_WS_URL:-wss://miku.hajin.xyz/ws/chat}
+    container_name: miku-web
+    environment:
+      MIKU_WEB_USER: ${MIKU_WEB_USER:-miku}
+      MIKU_WEB_PASSWORD: ${MIKU_WEB_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${MIKU_WEB_PORT:-18140}:8080"
+    depends_on:
+      - backend
     restart: unless-stopped
 
 volumes:

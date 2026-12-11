@@ -239,6 +239,8 @@ function modelBoxStyle(
   }
 }
 
+const MODEL_ONLY = /\/test\/?$/.test(window.location.pathname)
+
 function App() {
   const [currentMotion, setCurrentMotion] = useState<string | null>(null)
   const targetDip = usePerchTarget()
@@ -283,7 +285,7 @@ function App() {
         </ErrorBoundary>
       </div>
 
-      <ErrorBoundary fallback={(error) => (
+      {!MODEL_ONLY && <ErrorBoundary fallback={(error) => (
         <div role="alert" style={{
           position: 'absolute',
           right: '40px',
@@ -298,7 +300,7 @@ function App() {
         </div>
       )}>
         <ChatPanel currentMotion={currentMotion} />
-      </ErrorBoundary>
+      </ErrorBoundary>}
     </div>
   )
 }
