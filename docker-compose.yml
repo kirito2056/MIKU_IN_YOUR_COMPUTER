@@ -1,6 +1,7 @@
 services:
   postgres:
     image: pgvector/pgvector:pg17
+    container_name: miku-postgres
     environment:
       POSTGRES_USER: miku
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-miku}
@@ -19,6 +20,7 @@ services:
   llm:
     profiles: ["server"]
     image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: miku-llm
     command:
       - -m
       - /models/${LLAMA_GGUF_FILE:-miku_gemma4_v6_Q4_K_M.gguf}
@@ -48,6 +50,7 @@ services:
   embed:
     profiles: ["server"]
     image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: miku-embed
     command:
       - -m
       - /models/embeddinggemma/embeddinggemma-300M-Q8_0.gguf
@@ -71,6 +74,7 @@ services:
 
   backend:
     profiles: ["server"]
+    container_name: miku-backend
     build:
       context: ./backend
       args:
