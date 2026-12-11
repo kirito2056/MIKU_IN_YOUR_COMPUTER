@@ -192,7 +192,11 @@ function toModel(q: THREE.Quaternion, vrm0: boolean) {
   return q
 }
 
-export function useReaction(vrm: VRM | null, gaze: MutableRefObject<GazeAvert>) {
+export function useReaction(
+  vrm: VRM | null,
+  gaze: MutableRefObject<GazeAvert>,
+  seated: MutableRefObject<boolean>,
+) {
   const seenId = useRef(0)
   const action = useRef<{ name: string; started: number; sign: number } | null>(null)
   const clock = useRef(0)
@@ -269,7 +273,7 @@ export function useReaction(vrm: VRM | null, gaze: MutableRefObject<GazeAvert>) 
     const vrm0 = vrm.meta.metaVersion === '0'
     const { euler, delta: deltaQuat, target, upper, lower, twist, dir } = temp.current
 
-    if (frame.arms) {
+    if (frame.arms && !seated.current) {
       for (const name of LEG_BONES) humanoid.getNormalizedBoneNode(name)?.quaternion.slerp(deltaQuat.identity(), w)
     }
 

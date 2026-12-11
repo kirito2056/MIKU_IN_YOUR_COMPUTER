@@ -3,25 +3,18 @@ import motionData from './motions.json'
 export type MotionGroup = 'idle' | 'talk' | 'special'
 
 export type Motion = {
-  file: string
+  file?: string
   name: string
   action?: string
   description: string
   cue: string
   groups: MotionGroup[]
-  inPlace: boolean
 }
 
 export const MOTIONS = motionData as Motion[]
 
-export function motionPool(group: MotionGroup, perched: boolean): number[] {
-  return MOTIONS.flatMap((motion, i) =>
-    motion.groups.includes(group) && (!perched || motion.inPlace) ? [i] : [],
-  )
-}
-
-export function pickMotion(group: MotionGroup, perched: boolean, except: number | null): number {
-  const pool = motionPool(group, perched)
+export function pickMotion(group: MotionGroup, except: number | null): number {
+  const pool = MOTIONS.flatMap((motion, i) => (motion.groups.includes(group) ? [i] : []))
   const candidates = pool.filter((i) => i !== except)
   const from = candidates.length > 0 ? candidates : pool
   return from[Math.floor(Math.random() * from.length)]

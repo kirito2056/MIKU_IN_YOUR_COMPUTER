@@ -1,35 +1,17 @@
 [
   {
-    "file": "VRMA_01.vrma",
-    "name": "turn",
-    "description": "몸을 옆으로 크게 돌린다",
-    "cue": "삐지거나 토라져서 흥 하고 고개를 홱 돌리는 말",
-    "groups": ["special"],
-    "inPlace": false
-  },
-  {
     "file": "VRMA_02.vrma",
     "name": "squat",
     "description": "쪼그려 앉았다가 일어난다",
     "cue": "시무룩하고 풀이 죽거나 부끄러워서 웅크리는 말",
-    "groups": ["special"],
-    "inPlace": false
+    "groups": ["special"]
   },
   {
     "file": "VRMA_03.vrma",
     "name": "gesture_right",
     "description": "오른손을 얼굴 옆으로 들어 브이하며 왼다리를 꼬고 선다",
     "cue": "자신 있게 귀여운 척하며 브이 하는 말",
-    "groups": ["idle", "talk"],
-    "inPlace": true
-  },
-  {
-    "file": "VRMA_04.vrma",
-    "name": "gesture_right_wide",
-    "description": "다리를 모으고 오른손을 얼굴 옆으로 들어 손가락 총을 쏜다",
-    "cue": "장난스럽게 상대를 콕 집어 맞다고 하는 말",
-    "groups": ["idle", "talk"],
-    "inPlace": true
+    "groups": ["talk"]
   },
   {
     "file": "VRMA_05.vrma",
@@ -37,23 +19,66 @@
     "action": "빙글",
     "description": "양팔을 움직이며 몸을 뒤로 돌린다",
     "cue": "너무 신나서 들떠 빙글빙글 도는 말",
-    "groups": ["special"],
-    "inPlace": false
+    "groups": ["special"]
   },
   {
-    "file": "VRMA_06.vrma",
-    "name": "hand_on_hip",
-    "description": "왼손을 허리에 얹고 몸을 살짝 틀며 발을 벌려 선다",
-    "cue": "허리에 손을 얹고 당당하게 잔소리하거나 으쓱하는 말",
-    "groups": ["idle", "talk"],
-    "inPlace": false
+    "name": "look_around",
+    "description": "고개와 상체를 좌우로 천천히 돌리며 두리번거린다",
+    "cue": "",
+    "groups": ["idle"]
   },
   {
-    "file": "VRMA_07.vrma",
+    "name": "hair_touch",
+    "description": "한 손으로 트윈테일을 쓸어내리며 매만진다",
+    "cue": "",
+    "groups": ["idle"]
+  },
+  {
+    "name": "hands_behind",
+    "description": "뒷짐을 지고 몸을 좌우로 천천히 흔든다",
+    "cue": "",
+    "groups": ["idle"]
+  },
+  {
+    "name": "yawn",
+    "description": "한 손으로 입을 가리고 고개를 살짝 젖히며 하품한다",
+    "cue": "졸리거나 피곤해서 하품이 나온다는 말",
+    "groups": ["idle", "talk"]
+  },
+  {
     "name": "stretch",
-    "description": "두 팔을 흔들며 기지개 켜듯 스트레칭한다",
+    "description": "두 팔을 머리 위로 쭉 뻗어 기지개를 켠다",
     "cue": "오래 앉아 있었으니 기지개 켜고 몸 좀 풀자는 말",
-    "groups": ["special"],
-    "inPlace": false
+    "groups": ["idle", "talk"]
+  },
+  {
+    "name": "cheer",
+    "description": "두 팔을 번쩍 들고 만세를 한다",
+    "cue": "해냈다고 신나서 만세 부르며 환호하는 말",
+    "groups": ["talk"]
+  },
+  {
+    "name": "shrug",
+    "description": "두 손바닥을 위로 펴고 어깨를 으쓱한다",
+    "cue": "잘 모르겠다거나 어쩔 수 없다며 어깨를 으쓱하는 말",
+    "groups": ["talk"]
+  },
+  {
+    "name": "think",
+    "description": "한 손을 턱에 대고 고개를 기울여 생각한다",
+    "cue": "음 하고 곰곰이 생각하거나 고민하는 말",
+    "groups": ["talk"]
+  },
+  {
+    "name": "pout",
+    "description": "팔짱을 끼고 고개를 옆으로 홱 돌린다",
+    "cue": "삐지거나 토라져서 흥 하고 고개를 홱 돌리는 말",
+    "groups": ["talk"]
+  },
+  {
+    "name": "point_up",
+    "description": "검지를 세워 들고 가볍게 까딱인다",
+    "cue": "맞다고 콕 집어 주거나 당당하게 잔소리하고 알려 주는 말",
+    "groups": ["talk"]
   }
 ]
