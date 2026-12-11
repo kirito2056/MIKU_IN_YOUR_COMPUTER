@@ -40,6 +40,19 @@
     "groups": ["idle"]
   },
   {
+    "name": "weight_shift",
+    "description": "짝다리 방향을 바꿔 한쪽 다리에 체중을 싣고 선다",
+    "cue": "",
+    "groups": ["idle"]
+  },
+  {
+    "name": "wave_at_master",
+    "description": "딴 데를 보다가 마스터와 눈이 마주쳐 작게 손을 흔든다",
+    "cue": "",
+    "groups": ["idle"],
+    "idleCooldownMin": [15, 30]
+  },
+  {
     "name": "yawn",
     "description": "한 손으로 입을 가리고 고개를 살짝 젖히며 하품한다",
     "cue": "졸리거나 피곤해서 하품이 나온다는 말",
