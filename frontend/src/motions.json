@@ -43,13 +43,15 @@
     "name": "yawn",
     "description": "한 손으로 입을 가리고 고개를 살짝 젖히며 하품한다",
     "cue": "졸리거나 피곤해서 하품이 나온다는 말",
-    "groups": ["idle", "talk"]
+    "groups": ["idle", "talk"],
+    "idleCooldownMin": [10, 20]
   },
   {
     "name": "stretch",
     "description": "두 팔을 머리 위로 쭉 뻗어 기지개를 켠다",
     "cue": "오래 앉아 있었으니 기지개 켜고 몸 좀 풀자는 말",
-    "groups": ["idle", "talk"]
+    "groups": ["idle", "talk"],
+    "idleCooldownMin": [20, 30]
   },
   {
     "name": "cheer",
