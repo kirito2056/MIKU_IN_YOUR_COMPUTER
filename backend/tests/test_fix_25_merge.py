@@ -20,7 +20,10 @@ def test_merge_rejects_base_model_output(tmp_path, alias):
         output = base / ".." / "base"
     elif alias == "symlink":
         output = tmp_path / "alias"
-        output.symlink_to(base, target_is_directory=True)
+        try:
+            output.symlink_to(base, target_is_directory=True)
+        except OSError:
+            pytest.skip("Requires symlink privilege")
 
     with pytest.raises(ValueError, match="출력 경로"):
         merge_lora(str(base), str(tmp_path / "adapter"), str(output))

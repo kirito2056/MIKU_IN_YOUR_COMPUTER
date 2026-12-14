@@ -35,7 +35,7 @@ def test_backend_uses_host_voice_directory_and_settings(services):
     assert not any(name.startswith("TTS_") for name in backend["environment"])
 
 
-@pytest.mark.skipif(shutil.which("sh") is None, reason="Requires a POSIX shell")
+@pytest.mark.skipif(os.name == "nt" or shutil.which("sh") is None, reason="Requires a POSIX shell")
 @pytest.mark.parametrize(("configured", "expected"), [
     (None, "http://host.docker.internal:9880"),
     ("http://127.0.0.1:9881", "http://host.docker.internal:9881"),

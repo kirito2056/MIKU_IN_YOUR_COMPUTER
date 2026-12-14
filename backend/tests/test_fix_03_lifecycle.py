@@ -10,7 +10,8 @@ from services import vision_service as vision
 
 
 @pytest.fixture
-def service(tmp_path):
+def service(tmp_path, monkeypatch):
+    monkeypatch.delenv("VISION_CAMERA_INDEX", raising=False)
     for filename in vision.MODEL_FILES.values():
         (tmp_path / filename).touch()
     instance = vision.VisionService(model_dir=tmp_path)

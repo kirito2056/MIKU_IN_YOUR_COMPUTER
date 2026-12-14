@@ -93,7 +93,7 @@ def test_cli_language_and_reference_overrides(stream_script, monkeypatch, tmp_pa
     base_url, params = requests[0]
     assert base_url == "http://cli.invalid"
     assert params["text_language"] == "en"
-    assert params["refer_wav_path"].endswith("/cli.wav")
+    assert Path(params["refer_wav_path"]) == cli
     assert params["prompt_text"] == "cli prompt"
 
 

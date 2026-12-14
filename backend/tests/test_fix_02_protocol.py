@@ -46,12 +46,15 @@ class QueueWebSocket:
 
     async def until(self, message_type):
         messages = []
-        async with asyncio.timeout(2):
+
+        async def collect():
             while True:
                 message = await self.outgoing.get()
                 messages.append(message)
                 if message["type"] == message_type:
                     return messages
+
+        return await asyncio.wait_for(collect(), 2)
 
 
 class FakeLlm:

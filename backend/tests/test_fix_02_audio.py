@@ -1,4 +1,5 @@
 import asyncio
+import gc
 from threading import Event
 from types import SimpleNamespace
 import unittest
@@ -68,7 +69,12 @@ class AudioFixTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(task, 2)
         finally:
             release.set()
-        self.assertTrue(await asyncio.to_thread(closed.wait, 2))
+            task = None
+        for _ in range(20):
+            gc.collect()
+            if await asyncio.to_thread(closed.wait, 0.1):
+                break
+        self.assertTrue(closed.is_set())
         self.assertFalse(ws.messages)
 
     async def test_selected_voice_works_without_default_voice(self):
