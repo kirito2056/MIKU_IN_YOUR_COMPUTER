@@ -5,6 +5,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Optional, Tuple
@@ -136,7 +137,7 @@ def _camera_call(key, operation, timeout, cleanup=None):
         _camera_operations.add(key)
     try:
         return result.result(timeout)
-    except TimeoutError:
+    except FutureTimeoutError:
         with _camera_operations_lock:
             if result.cancel():
                 return None
