@@ -23,7 +23,7 @@ export type ClipMotion = {
   duration: number
   pose: (t: number) => ClipPose
   hairPull?: (t: number) => number
-  face?: (t: number) => { mouth?: number; eyes?: number }
+  face?: (t: number) => { mouth?: number; eyes?: number; anger?: number }
 }
 
 const SAMPLE_FPS = 30

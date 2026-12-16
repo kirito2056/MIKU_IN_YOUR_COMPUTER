@@ -9,10 +9,12 @@ const SNAP_END = 1.05
 const BOB_PERIOD = 0.55
 const RETURN_SEC = 0.6
 
-const UNDER_UPPER: Vec = [-0.15, -0.85, 0.5]
-const UNDER_LOWER: Vec = [1, 0.02, 0.15]
-const OVER_UPPER: Vec = [0.15, -0.85, 0.5]
-const OVER_LOWER: Vec = [-1, 0.1, 0.25]
+const ANGER = 0.85
+const EYES_LOWERED = 0.35
+const UNDER_UPPER: Vec = [-0.2, -0.95, 0.3]
+const UNDER_LOWER: Vec = [1, 0.08, 0.2]
+const OVER_UPPER: Vec = [0.2, -0.72, 0.72]
+const OVER_LOWER: Vec = [-1, 0.02, 0.12]
 
 function smooth(from: number, to: number, t: number): number {
   const x = Math.min(1, Math.max(0, (t - from) / (to - from)))
@@ -21,6 +23,10 @@ function smooth(from: number, to: number, t: number): number {
 
 const motion: ClipMotion = {
   duration: DURATION,
+  face: (t) => {
+    const sulk = smooth(SNAP_START - 0.2, SNAP_END, t) * (1 - smooth(DURATION - RETURN_SEC, DURATION, t))
+    return { anger: ANGER * sulk, eyes: EYES_LOWERED * sulk }
+  },
   pose: (t) => {
     const back = 1 - smooth(DURATION - RETURN_SEC, DURATION, t)
     const cross = smooth(CROSS_START, CROSS_END, t) * back
