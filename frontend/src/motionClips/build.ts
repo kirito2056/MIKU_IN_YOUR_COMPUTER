@@ -4,7 +4,7 @@ import { ARM_DOWN_RAD, ARM_FORWARD_RAD, ELBOW_BEND_RAD, FINGERS, FINGER_JOINTS, 
 
 export type Vec = [number, number, number]
 export type Side = 'left' | 'right'
-export type FingerCurl = { thumb?: number; index?: number; middle?: number; ring?: number; little?: number }
+export type FingerCurl = { thumb?: number; thumbFold?: number; index?: number; middle?: number; ring?: number; little?: number }
 export type ArmPose = {
   upper: Vec
   lower: Vec
@@ -29,6 +29,11 @@ export type ClipMotion = {
 const SAMPLE_FPS = 30
 const FIST_CURL = 1.35
 const THUMB_FIST_CURL = 0.7
+const THUMB_FOLD = [
+  { name: 'Metacarpal', x: 0.8, y: -0.5 },
+  { name: 'Proximal', x: 0, y: -0.8 },
+  { name: 'Distal', x: 0, y: -0.8 },
+] as const
 const SIDES: Side[] = ['left', 'right']
 const BODY_BONES = [
   VRMHumanBoneName.Hips,
@@ -67,7 +72,7 @@ function armBones(side: Side) {
 }
 
 function fingerCurl(fingers: ArmPose['fingers'], name: keyof FingerCurl): number | undefined {
-  return typeof fingers === 'number' ? fingers : fingers?.[name]
+  return typeof fingers === 'number' ? (name === 'thumbFold' ? undefined : fingers) : fingers?.[name]
 }
 
 function palmQuaternion(side: Side, forearm: THREE.Vector3, palm: Vec): THREE.Quaternion {
@@ -127,6 +132,14 @@ function poseQuaternions(pose: ClipPose): Map<VRMHumanBoneName, THREE.Quaternion
       thumbGoal === undefined ? THUMB_REST_CURL : THREE.MathUtils.lerp(THUMB_REST_CURL, thumbGoal * THUMB_FIST_CURL, weight)
     for (const joint of ['Proximal', 'Distal'] as const) {
       out.set(`${side}Thumb${joint}` as VRMHumanBoneName, fromEuler([0, 0, sign * thumb]))
+    }
+    const thumbFold = fingerCurl(arm?.fingers, 'thumbFold')
+    if (thumbFold !== undefined) {
+      for (const joint of THUMB_FOLD) {
+        const name = `${side}Thumb${joint.name}` as VRMHumanBoneName
+        const folded = fromEuler([joint.x, sign * joint.y, 0])
+        out.set(name, (out.get(name) ?? new THREE.Quaternion()).slerp(folded, thumbFold * weight))
+      }
     }
   }
   return out
