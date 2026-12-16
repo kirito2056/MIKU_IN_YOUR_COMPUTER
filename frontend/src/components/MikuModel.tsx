@@ -21,6 +21,7 @@ import { MOTIONS, pickMotion, type MotionGroup } from '../motions'
 import { CLIP_MOTIONS, buildMotionClip } from '../motionClips/build'
 import { ARM_DOWN_RAD, ARM_FORWARD_RAD, ELBOW_BEND_RAD, FINGERS, FINGER_JOINTS, THUMB_REST_CURL } from '../motionClips/rest'
 import { useHairPull } from './hairPull'
+import { useMotionFace } from './motionFace'
 import { useReaction, type GazeAvert } from './reactionLayer'
 
 const ASSET_BASE = import.meta.env.BASE_URL
@@ -852,6 +853,7 @@ export function MikuModel({
 
   useIdleBlink(vrm ?? null, dozeRef)
   useApplyLipSync(vrm ?? null)
+  useMotionFace(vrm ?? null, currentActionRef)
 
   useFrame((_, delta) => {
     vrmRef.current?.update(delta)

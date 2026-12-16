@@ -8,6 +8,8 @@ const LOWER_START = 2.9
 const LOWER_END = 3.9
 const FADE_IN_END = 0.6
 const FADE_OUT_START = 3.6
+const MOUTH_OPEN = 1
+const EYES_CLOSED = 0.85
 const HEAD_BACK_RAD = -0.22
 const HEAD_TILT_RAD = 0.06
 const CHEST_BACK_RAD = -0.07
@@ -30,6 +32,10 @@ const mix = (a: Vec, b: Vec, k: number): Vec => [a[0] + (b[0] - a[0]) * k, a[1] 
 
 const motion: ClipMotion = {
   duration: DURATION,
+  face: (t) => ({
+    mouth: MOUTH_OPEN * smooth(0.15, 0.75, t) * (1 - smooth(3.1, 3.8, t)),
+    eyes: EYES_CLOSED * smooth(0.5, 1.2, t) * (1 - smooth(3.1, 3.8, t)),
+  }),
   pose: (t) => {
     const raise = smooth(RAISE_START, RAISE_END, t) * (1 - smooth(LOWER_START, LOWER_END, t))
     const weight = smooth(0, FADE_IN_END, t) * (1 - smooth(FADE_OUT_START, DURATION, t))
