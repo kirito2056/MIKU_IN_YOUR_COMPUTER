@@ -9,6 +9,7 @@ export type ArmPose = {
   upper: Vec
   lower: Vec
   twist?: number
+  palm?: Vec
   wrist?: Vec
   fingers?: number | FingerCurl
   weight?: number
@@ -18,7 +19,10 @@ export type ClipPose = {
   left?: ArmPose
   right?: ArmPose
 }
-export type ClipMotion = { duration: number; pose: (t: number) => ClipPose }
+export type ClipMotion = {
+  duration: number
+  pose: (t: number) => ClipPose
+}
 
 const SAMPLE_FPS = 30
 const FIST_CURL = 1.35
@@ -64,6 +68,14 @@ function fingerCurl(fingers: ArmPose['fingers'], name: keyof FingerCurl): number
   return typeof fingers === 'number' ? fingers : fingers?.[name]
 }
 
+function palmQuaternion(side: Side, forearm: THREE.Vector3, palm: Vec): THREE.Quaternion {
+  const out = forearm.clone().multiplyScalar(side === 'left' ? 1 : -1)
+  const up = new THREE.Vector3(...palm).negate().addScaledVector(forearm, new THREE.Vector3(...palm).dot(forearm)).normalize()
+  return new THREE.Quaternion().setFromRotationMatrix(
+    new THREE.Matrix4().makeBasis(out, up, new THREE.Vector3().crossVectors(out, up)),
+  )
+}
+
 function poseQuaternions(pose: ClipPose): Map<VRMHumanBoneName, THREE.Quaternion> {
   const out = new Map<VRMHumanBoneName, THREE.Quaternion>()
   const euler = new THREE.Euler()
@@ -86,9 +98,12 @@ function poseQuaternions(pose: ClipPose): Map<VRMHumanBoneName, THREE.Quaternion
     if (arm && weight > 0) {
       const rest = REST_DIR[side]
       const upperGoal = new THREE.Quaternion().setFromUnitVectors(rest, new THREE.Vector3(...arm.upper).normalize())
-      const lowerGoal = new THREE.Quaternion()
-        .setFromUnitVectors(rest, new THREE.Vector3(...arm.lower).normalize())
-        .multiply(new THREE.Quaternion().setFromAxisAngle(rest, arm.twist ?? 0))
+      const forearm = new THREE.Vector3(...arm.lower).normalize()
+      const lowerGoal = arm.palm
+        ? palmQuaternion(side, forearm, arm.palm)
+        : new THREE.Quaternion()
+            .setFromUnitVectors(rest, forearm)
+            .multiply(new THREE.Quaternion().setFromAxisAngle(rest, arm.twist ?? 0))
       lower.slerp(upperGoal.clone().invert().multiply(lowerGoal), weight)
       upper.slerp(upperGoal, weight)
       hand.slerp(fromEuler(arm.wrist ?? [0, 0, 0]), weight)

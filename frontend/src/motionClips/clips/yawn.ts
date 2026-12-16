@@ -16,7 +16,9 @@ const COVER_UPPER: Vec = [-0.14, -0.64, 0.72]
 const COVER_LOWER: Vec = [0.5, 0.86, 0.13]
 const DOWN_UPPER: Vec = [-0.3, -0.95, 0.05]
 const DOWN_LOWER: Vec = [-0.15, -0.9, 0.4]
-const COVER_TWIST_RAD = -1.6
+const RAISE_VIA_LOWER: Vec = [-0.2, 0, 1]
+const DOWN_PALM: Vec = [0.95, -0.3, 0]
+const COVER_PALM: Vec = [0.2, -0.1, -1]
 const STRETCH_UPPER: Vec = [0.45, -0.85, -0.2]
 const STRETCH_LOWER: Vec = [0.55, -0.8, 0.1]
 
@@ -44,8 +46,8 @@ const motion: ClipMotion = {
       },
       right: {
         upper: mix(DOWN_UPPER, COVER_UPPER, raise),
-        lower: mix(DOWN_LOWER, COVER_LOWER, raise),
-        twist: COVER_TWIST_RAD * raise,
+        lower: mix(mix(DOWN_LOWER, RAISE_VIA_LOWER, raise), mix(RAISE_VIA_LOWER, COVER_LOWER, raise), raise),
+        palm: mix(DOWN_PALM, COVER_PALM, raise),
         fingers: 0.12,
         weight,
       },

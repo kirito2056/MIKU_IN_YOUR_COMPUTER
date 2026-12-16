@@ -16,6 +16,7 @@ const HEAD_TURN_RAD = 0.12
 const HEAD_NOD_RAD = 0.07
 const DOWN_UPPER: Vec = [0.3, -0.95, 0.05]
 const DOWN_LOWER: Vec = [0.15, -0.9, 0.4]
+const VIA_LOWER: Vec = [0.8, 0, 0.35]
 const TOP_UPPER: Vec = [0.2, -0.06, 0.12]
 const TOP_LOWER: Vec = [-0.08, 0.22, -0.08]
 const BOTTOM_UPPER: Vec = [0.1, -0.23, 0.05]
@@ -33,6 +34,8 @@ const unit = (v: Vec): Vec => {
   return [v[0] / length, v[1] / length, v[2] / length]
 }
 const mix = (a: Vec, b: Vec, k: number): Vec => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
+const arc = (a: Vec, via: Vec, b: Vec, k: number): Vec => mix(mix(a, via, k), mix(via, b, k), k)
+
 const motion: ClipMotion = {
   duration: DURATION,
   pose: (t) => {
@@ -56,7 +59,7 @@ const motion: ClipMotion = {
       },
       left: {
         upper: mix(mix(unit(DOWN_UPPER), upper, reach), unit(DOWN_UPPER), lowering),
-        lower: mix(mix(unit(DOWN_LOWER), lower, reach), unit(DOWN_LOWER), lowering),
+        lower: lowering > 0 ? arc(lower, VIA_LOWER, unit(DOWN_LOWER), lowering) : arc(unit(DOWN_LOWER), VIA_LOWER, lower, reach),
         twist: (TOP_TWIST_RAD + (BOTTOM_TWIST_RAD - TOP_TWIST_RAD) * stroke) * engaged,
         fingers: GRIP,
         weight,
