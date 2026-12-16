@@ -1,12 +1,5 @@
 [
   {
-    "file": "VRMA_02.vrma",
-    "name": "squat",
-    "description": "쪼그려 앉았다가 일어난다",
-    "cue": "시무룩하고 풀이 죽거나 부끄러워서 웅크리는 말",
-    "groups": ["special"]
-  },
-  {
     "file": "VRMA_03.vrma",
     "name": "gesture_right",
     "description": "오른손을 얼굴 옆으로 들어 브이하며 왼다리를 꼬고 선다",
