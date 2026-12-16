@@ -22,6 +22,7 @@ export type ClipPose = {
 export type ClipMotion = {
   duration: number
   pose: (t: number) => ClipPose
+  hairPull?: (t: number) => number
 }
 
 const SAMPLE_FPS = 30

@@ -20,6 +20,7 @@ import { useAvatarStore } from '../stores/avatarStore'
 import { MOTIONS, pickMotion, type MotionGroup } from '../motions'
 import { CLIP_MOTIONS, buildMotionClip } from '../motionClips/build'
 import { ARM_DOWN_RAD, ARM_FORWARD_RAD, ELBOW_BEND_RAD, FINGERS, FINGER_JOINTS, THUMB_REST_CURL } from '../motionClips/rest'
+import { useHairPull } from './hairPull'
 import { useReaction, type GazeAvert } from './reactionLayer'
 
 const ASSET_BASE = import.meta.env.BASE_URL
@@ -678,6 +679,7 @@ export function MikuModel({
   useEyeSaccade(vrm ?? null)
   const { blendTarget, retiring, restorePurePose } = useIdleBlend(vrm ?? null, mixerRef, currentActionRef, dozeRef, perchedRef)
   useReaction(vrm ?? null, gazeRef, perchedRef)
+  useHairPull(vrm ?? null, currentActionRef)
 
   const clearRestTimer = () => {
     if (restTimer.current) clearTimeout(restTimer.current)

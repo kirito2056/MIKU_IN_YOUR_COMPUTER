@@ -38,6 +38,7 @@ const arc = (a: Vec, via: Vec, b: Vec, k: number): Vec => mix(mix(a, via, k), mi
 
 const motion: ClipMotion = {
   duration: DURATION,
+  hairPull: (t) => smooth(REACH_END - 0.3, REACH_END + 0.1, t) * (1 - smooth(STROKE_TWO_END - 0.1, STROKE_TWO_END + 0.3, t)),
   pose: (t) => {
     const reach = smooth(REACH_START, REACH_END, t)
     const lowering = smooth(STROKE_TWO_END, LOWER_END, t)
