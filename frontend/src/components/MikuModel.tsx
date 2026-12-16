@@ -67,11 +67,11 @@ const DOZE_NOD_DROP = 0.85
 const DOZE_NECK_PITCH = 0.12
 const DOZE_SPINE_PITCH = 0.05
 const SIT_BLEND_SEC = 0.4
-const SIT_THIGH_RAD = THREE.MathUtils.degToRad(70)
-const SIT_KNEE_RAD = THREE.MathUtils.degToRad(66)
+const SIT_THIGH_RAD = THREE.MathUtils.degToRad(88)
+const SIT_KNEE_RAD = THREE.MathUtils.degToRad(86)
 const SIT_SWING_RAD = 0.3
 const SIT_SWING_SEC = 1.8
-const SIT_YAW_RAD = THREE.MathUtils.degToRad(-35)
+const SIT_YAW_RAD = THREE.MathUtils.degToRad(-56)
 const SIT_TWIST_BACK = 0.3
 const SKIRT_ROOT = /_(L|R)_Skirt(Front|Back|Side)0/
 type ThighVec = { out: number; knee: number; lap: number }
@@ -84,21 +84,21 @@ const SKIRT_SEAT: Record<string, { root: ThighVec; directions: ThighVec[] }> = {
     ],
   },
   Side: {
-    root: { out: 0.1, knee: 0, lap: 0.03 },
+    root: { out: 0.125, knee: 0.02, lap: 0.066 },
     directions: [
-      { out: 0, knee: 1, lap: -0.45 },
-      { out: 0, knee: 1, lap: -0.7 },
+      { out: 0.05, knee: 1, lap: -1.35 },
+      { out: 0.05, knee: 1, lap: -1.1 },
     ],
   },
   Back: {
-    root: { out: 0, knee: 0.04, lap: -0.085 },
+    root: { out: 0.05, knee: 0.04, lap: -0.092 },
     directions: [
-      { out: 0.05, knee: 1, lap: 0 },
-      { out: 0.05, knee: 1, lap: 0.05 },
+      { out: 0.33, knee: 1, lap: 0.05 },
+      { out: 0.3, knee: 1, lap: 0.1 },
     ],
   },
 }
-const SIT_HIP_DROP = 0.65
+const SIT_HIP_DROP = 0.37
 const UP = new THREE.Vector3(0, 1, 0)
 const LOWER_BODY = new Set<VRMHumanBoneName>([
   VRMHumanBoneName.Hips,
