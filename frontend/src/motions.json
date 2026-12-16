@@ -60,13 +60,6 @@
     "idleCooldownMin": [10, 20]
   },
   {
-    "name": "stretch",
-    "description": "두 팔을 머리 위로 쭉 뻗어 기지개를 켠다",
-    "cue": "오래 앉아 있었으니 기지개 켜고 몸 좀 풀자는 말",
-    "groups": ["idle", "talk"],
-    "idleCooldownMin": [20, 30]
-  },
-  {
     "name": "cheer",
     "description": "두 팔을 번쩍 들고 만세를 한다",
     "cue": "해냈다고 신나서 만세 부르며 환호하는 말",
