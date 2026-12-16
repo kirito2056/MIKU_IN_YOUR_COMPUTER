@@ -281,6 +281,23 @@ function useDoze() {
   return doze
 }
 
+function disposeAction(mixer: THREE.AnimationMixer, action: THREE.AnimationAction) {
+  const clip = action.getClip()
+  action.stop()
+  mixer.uncacheAction(clip)
+  mixer.uncacheClip(clip)
+}
+
+function collectTracks(action: THREE.AnimationAction | null, tracks: Set<string>) {
+  if (action) for (const track of action.getClip().tracks) tracks.add(track.name)
+}
+
+function eulerOrder(name: VRMHumanBoneName): THREE.EulerOrder {
+  return name === VRMHumanBoneName.Neck || name === VRMHumanBoneName.Head ? 'YXZ' : 'XYZ'
+}
+
+type BonePose = { node: THREE.Object3D; pure: THREE.Quaternion; idle: THREE.Quaternion }
+
 function useIdleBlend(
   vrm: VRM | null,
   mixerRef: React.MutableRefObject<THREE.AnimationMixer | null>,
@@ -294,18 +311,30 @@ function useIdleBlend(
   const blend = useRef(0)
   const blendTarget = useRef(0)
   const hipsRest = useRef<THREE.Vector3 | null>(null)
+  const pureHips = useRef(new THREE.Vector3())
+  const bones = useRef(new Map<VRMHumanBoneName, BonePose>())
+  const retiring = useRef(new Set<THREE.AnimationAction>())
   const headYaw = useRef(0)
   const headPitch = useRef(0)
   const talk = useRef(0)
   const temp = useRef({
     euler: new THREE.Euler(),
     follow: new THREE.Quaternion(),
-    idle: new THREE.Quaternion(),
-    motion: new THREE.Quaternion(),
-    position: new THREE.Vector3(),
     seat: new THREE.Vector3(),
     twist: new THREE.Quaternion(),
+    tracks: new Set<string>(),
   })
+
+  useEffect(() => {
+    bones.current.clear()
+    hipsRest.current = null
+  }, [vrm])
+
+  const restorePurePose = () => {
+    for (const { node, pure } of bones.current.values()) node.quaternion.copy(pure)
+    const hips = vrm?.humanoid?.getNormalizedBoneNode(VRMHumanBoneName.Hips)
+    if (hips && hipsRest.current) hips.position.copy(pureHips.current)
+  }
 
   useFrame((_, delta) => {
     const humanoid = vrm?.humanoid
@@ -313,28 +342,22 @@ function useIdleBlend(
     const hips = humanoid.getNormalizedBoneNode(VRMHumanBoneName.Hips)
     if (hips && !hipsRest.current) {
       hipsRest.current = hips.position.clone()
+      pureHips.current.copy(hips.position)
       thighLength.current = humanoid.getNormalizedBoneNode(VRMHumanBoneName.LeftLowerLeg)?.position.length() ?? 0
     }
 
     const mixer = mixerRef.current
     const action = currentActionRef.current
     if (action && (!mixer || (blendTarget.current === 0 && blend.current === 0))) {
-      if (mixer) {
-        const clip = action.getClip()
-        action.stop()
-        mixer.uncacheAction(clip)
-        mixer.uncacheClip(clip)
-      }
+      if (mixer) disposeAction(mixer, action)
       currentActionRef.current = null
     }
-    try {
-      mixer?.update(delta)
-    } catch (e) {
-      console.error('[MikuModel] mixer 에러:', e)
-      mixerRef.current = null
-      blendTarget.current = 0
-      blend.current = 0
+    for (const fading of retiring.current) {
+      if (mixer && fading.getEffectiveWeight() > 0) continue
+      if (mixer) disposeAction(mixer, fading)
+      retiring.current.delete(fading)
     }
+    const holdPure = !mixer && blend.current > 0
 
     time.current += delta
     const step = delta / BLEND_SEC
@@ -351,50 +374,92 @@ function useIdleBlend(
     const seated = THREE.MathUtils.smoothstep(sit.current, 0, 1)
     const lowerW = w * (1 - seated)
     const idle = idleEulers(time.current, THREE.MathUtils.smoothstep(dozeRef.current, 0, 1), talk.current, seated)
-    const { euler, idle: idleQuat, motion: motionQuat, position, twist } = temp.current
+    const { euler, twist, tracks } = temp.current
+    tracks.clear()
+    if (mixer) {
+      collectTracks(currentActionRef.current, tracks)
+      for (const fading of retiring.current) collectTracks(fading, tracks)
+    }
+
     for (const name of VRMHumanBoneList) {
-      const node = humanoid.getNormalizedBoneNode(name)
-      if (!node) continue
+      let bone = bones.current.get(name)
+      if (!bone) {
+        const node = humanoid.getNormalizedBoneNode(name)
+        if (!node) continue
+        bone = { node, pure: new THREE.Quaternion(), idle: new THREE.Quaternion() }
+        bones.current.set(name, bone)
+      }
       const e = idle[name]
       if (e) {
-        idleQuat.setFromEuler(euler.set(e[0], e[1], e[2]))
+        bone.idle.setFromEuler(euler.set(e[0], e[1], e[2], eulerOrder(name)))
         if (vrm0) {
-          idleQuat.x = -idleQuat.x
-          idleQuat.z = -idleQuat.z
+          bone.idle.x = -bone.idle.x
+          bone.idle.z = -bone.idle.z
         }
       } else {
-        idleQuat.identity()
+        bone.idle.identity()
       }
+      if (holdPure) continue
+      if (tracks.has(`${bone.node.name}.quaternion`)) bone.node.quaternion.copy(bone.pure)
+      else bone.pure.copy(bone.idle)
+    }
+
+    const seat = temp.current.seat
+    if (hipsRest.current) {
+      seat.copy(hipsRest.current)
+      seat.y -= thighLength.current * (SIT_HIP_DROP - Math.cos(SIT_THIGH_RAD)) * seated
+    }
+    const hipsTracked = !!hips && tracks.has(`${hips.name}.position`)
+    if (hips && hipsRest.current && !holdPure) {
+      if (hipsTracked) hips.position.copy(pureHips.current)
+      else pureHips.current.copy(seat)
+    }
+
+    try {
+      mixer?.update(delta)
+    } catch (e) {
+      console.error('[MikuModel] mixer 에러:', e)
+      mixerRef.current = null
+      blendTarget.current = 0
+    }
+
+    if (mixer && mixerRef.current) {
+      for (const { node, pure } of bones.current.values()) {
+        if (tracks.has(`${node.name}.quaternion`)) pure.copy(node.quaternion)
+      }
+      if (hips && hipsTracked) pureHips.current.copy(hips.position)
+    }
+
+    for (const [name, { node, pure, idle: idleQuat }] of bones.current) {
       const boneW = LOWER_BODY.has(name) ? lowerW : w
       if (boneW <= 0) node.quaternion.copy(idleQuat)
-      else node.quaternion.slerpQuaternions(idleQuat, motionQuat.copy(node.quaternion), boneW)
+      else node.quaternion.slerpQuaternions(idleQuat, pure, boneW)
       if (seated > 0 && (name === VRMHumanBoneName.Spine || name === VRMHumanBoneName.Chest)) {
         node.quaternion.premultiply(twist.setFromAxisAngle(UP, -SIT_YAW_RAD * SIT_TWIST_BACK * seated))
       }
     }
     if (hips && hipsRest.current) {
-      const seat = temp.current.seat.copy(hipsRest.current)
-      seat.y -= thighLength.current * (SIT_HIP_DROP - Math.cos(SIT_THIGH_RAD)) * seated
       if (lowerW <= 0) hips.position.copy(seat)
-      else hips.position.lerpVectors(seat, position.copy(hips.position), lowerW)
+      else hips.position.lerpVectors(seat, pureHips.current, lowerW)
     }
 
     const head = humanoid.getNormalizedBoneNode(VRMHumanBoneName.Head)
     if (head && vrm.lookAt) {
       const follow = 1 - Math.exp(-delta * HEAD_FOLLOW_RATE)
-      const yawGoal = THREE.MathUtils.clamp(
+      const freeHead = 1 - w
+      const yawGoal = freeHead * THREE.MathUtils.clamp(
         HEAD_FOLLOW_RATIO * (THREE.MathUtils.degToRad(vrm.lookAt.yaw) + headYaw.current),
         -HEAD_MAX_YAW_RAD,
         HEAD_MAX_YAW_RAD,
       )
-      const pitchGoal = THREE.MathUtils.clamp(
+      const pitchGoal = freeHead * THREE.MathUtils.clamp(
         HEAD_FOLLOW_RATIO * (THREE.MathUtils.degToRad(vrm.lookAt.pitch) + headPitch.current),
         -HEAD_MAX_PITCH_RAD,
         HEAD_MAX_PITCH_RAD,
       )
       headYaw.current += (yawGoal - headYaw.current) * follow
       headPitch.current += (pitchGoal - headPitch.current) * follow
-      const followQuat = temp.current.follow.setFromEuler(euler.set(headPitch.current, headYaw.current, 0))
+      const followQuat = temp.current.follow.setFromEuler(euler.set(headPitch.current, headYaw.current, 0, 'YXZ'))
       if (vrm0) {
         followQuat.x = -followQuat.x
         followQuat.z = -followQuat.z
@@ -403,7 +468,7 @@ function useIdleBlend(
     }
   })
 
-  return blendTarget
+  return { blendTarget, retiring, restorePurePose }
 }
 
 class VRMGLTFLoader extends GLTFLoader {
@@ -593,7 +658,6 @@ export function MikuModel({
   const vrmRef = useRef<VRM | null>(null)
   const mixerRef = useRef<THREE.AnimationMixer | null>(null)
   const currentActionRef = useRef<THREE.AnimationAction | null>(null)
-  const retireTimers = useRef(new Set<ReturnType<typeof setTimeout>>())
   const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const animationCache = useRef(new Map<string, VRMAnimation>())
   const motionLoadFailures = useRef(0)
@@ -612,7 +676,7 @@ export function MikuModel({
   const gazeRef = useRef<GazeAvert>({ weight: 0, side: 0, down: 0 })
   const lookAtTarget = useLookAtTarget(vrm ?? null, perched, gazeRef)
   useEyeSaccade(vrm ?? null)
-  const blendTarget = useIdleBlend(vrm ?? null, mixerRef, currentActionRef, dozeRef, perchedRef)
+  const { blendTarget, retiring, restorePurePose } = useIdleBlend(vrm ?? null, mixerRef, currentActionRef, dozeRef, perchedRef)
   useReaction(vrm ?? null, gazeRef, perchedRef)
 
   const clearRestTimer = () => {
@@ -641,16 +705,10 @@ export function MikuModel({
     scheduleRest()
   }
 
-  const retireAction = (mixer: THREE.AnimationMixer, action: THREE.AnimationAction) => {
-    const timer = setTimeout(() => {
-      retireTimers.current.delete(timer)
-      const clip = action.getClip()
-      action.stop()
-      mixer.uncacheAction(clip)
-      mixer.uncacheClip(clip)
-      if (currentActionRef.current === action) currentActionRef.current = null
-    }, CROSSFADE_SEC * 1000)
-    retireTimers.current.add(timer)
+  const retireAction = (action: THREE.AnimationAction) => {
+    const weight = action.getEffectiveWeight()
+    action.stopFading().setEffectiveWeight(weight).fadeOut(CROSSFADE_SEC)
+    retiring.current.add(action)
   }
 
   useEffect(() => {
@@ -739,10 +797,11 @@ export function MikuModel({
           newAction.clampWhenFinished = true
 
           const prevAction = currentActionRef.current
+          restorePurePose()
           newAction.reset().play()
           if (prevAction) {
-            prevAction.crossFadeTo(newAction, CROSSFADE_SEC, true)
-            retireAction(activeMixer, prevAction)
+            newAction.fadeIn(CROSSFADE_SEC)
+            retireAction(prevAction)
           }
           currentActionRef.current = newAction
           blendTarget.current = 1
@@ -775,10 +834,9 @@ export function MikuModel({
   }, [vrm, request, onMotionSelect])
 
   useEffect(() => {
-    const timers = retireTimers.current
+    const fading = retiring.current
     return () => {
-      timers.forEach((timer) => clearTimeout(timer))
-      timers.clear()
+      fading.clear()
       clearRestTimer()
       const mixer = mixerRef.current
       if (mixer) {

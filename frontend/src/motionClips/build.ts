@@ -67,9 +67,13 @@ function fingerCurl(fingers: ArmPose['fingers'], name: keyof FingerCurl): number
 function poseQuaternions(pose: ClipPose): Map<VRMHumanBoneName, THREE.Quaternion> {
   const out = new Map<VRMHumanBoneName, THREE.Quaternion>()
   const euler = new THREE.Euler()
-  const fromEuler = (v: Vec) => new THREE.Quaternion().setFromEuler(euler.set(v[0], v[1], v[2]))
+  const fromEuler = (v: Vec, order: THREE.EulerOrder = 'XYZ') =>
+    new THREE.Quaternion().setFromEuler(euler.set(v[0], v[1], v[2], order))
 
-  for (const name of BODY_BONES) out.set(name, fromEuler(pose.bones?.[name] ?? [0, 0, 0]))
+  for (const name of BODY_BONES) {
+    const order = name === VRMHumanBoneName.Neck || name === VRMHumanBoneName.Head ? 'YXZ' : 'XYZ'
+    out.set(name, fromEuler(pose.bones?.[name] ?? [0, 0, 0], order))
+  }
 
   for (const side of SIDES) {
     const sign = side === 'left' ? -1 : 1

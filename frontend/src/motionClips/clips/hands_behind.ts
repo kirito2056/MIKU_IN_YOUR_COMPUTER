@@ -9,6 +9,7 @@ const SWAY_ROLL = 0.12
 const SWAY_YAW = 0.06
 const HIPS_ROLL = -0.03
 const HEAD_TILT = 0.2
+const RETURN_SEC = 0.6
 
 function smooth(x: number): number {
   const c = Math.min(1, Math.max(0, x))
@@ -18,9 +19,10 @@ function smooth(x: number): number {
 const motion: ClipMotion = {
   duration: DURATION,
   pose: (t) => {
-    const settle = smooth(t / 0.9)
+    const back = 1 - smooth((t - (DURATION - RETURN_SEC)) / RETURN_SEC)
+    const settle = smooth(t / 0.9) * back
     const fadeOut = 1 - 0.5 * smooth((t - (DURATION - 0.7)) / 0.7)
-    const amount = smooth((t - SWAY_START) / 0.8) * fadeOut
+    const amount = smooth((t - SWAY_START) / 0.8) * fadeOut * back
     const phase = (2 * Math.PI * (t - SWAY_START)) / SWAY_PERIOD
     const sway = Math.sin(phase) * amount
     const headSway = Math.sin(phase - 0.6) * amount
@@ -44,12 +46,14 @@ const motion: ClipMotion = {
         lower: [-0.9, -0.38 + 0.03 * sway, -0.2],
         twist: 0,
         fingers: 0.45,
+        weight: settle,
       },
       right: {
         upper: [-0.14, -0.9, -0.38],
         lower: [0.9, -0.34 - 0.03 * sway, -0.2],
         twist: 0,
         fingers: 0.45,
+        weight: settle,
       },
     }
   },

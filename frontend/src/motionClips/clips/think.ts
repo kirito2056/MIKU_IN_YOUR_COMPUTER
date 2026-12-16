@@ -9,6 +9,7 @@ const RAISE_END = 1.1
 const RELAX_START = 3.5
 const SWAY_PERIOD = 2.2
 const TAP_PERIOD = 0.9
+const RETURN_SEC = 0.6
 
 const CHIN_UPPER: Vec = [-0.05, -0.85, 0.5]
 const CHIN_LOWER: Vec = [0.4, 0.9, 0.05]
@@ -23,7 +24,7 @@ function smooth(from: number, to: number, t: number): number {
 const motion: ClipMotion = {
   duration: DURATION,
   pose: (t) => {
-    const relax = 1 - 0.45 * smooth(RELAX_START, DURATION, t)
+    const relax = (1 - 0.45 * smooth(RELAX_START, DURATION, t)) * (1 - smooth(DURATION - RETURN_SEC, DURATION, t))
     const support = smooth(SUPPORT_START, SUPPORT_END, t) * relax
     const raise = smooth(RAISE_START, RAISE_END, t) * relax
     const settle = smooth(0.5, 1.5, t) * relax

@@ -164,16 +164,6 @@ function actionFrame(action: string, t: number, sign: number): Frame {
   }
 }
 
-const LEG_BONES = [
-  VRMHumanBoneName.Hips,
-  VRMHumanBoneName.LeftUpperLeg,
-  VRMHumanBoneName.LeftLowerLeg,
-  VRMHumanBoneName.LeftFoot,
-  VRMHumanBoneName.RightUpperLeg,
-  VRMHumanBoneName.RightLowerLeg,
-  VRMHumanBoneName.RightFoot,
-]
-
 const REST_DIR: Record<Side, THREE.Vector3> = {
   left: new THREE.Vector3(1, 0, 0),
   right: new THREE.Vector3(-1, 0, 0),
@@ -192,6 +182,16 @@ function toModel(q: THREE.Quaternion, vrm0: boolean) {
   return q
 }
 
+const LEG_BONES = [
+  VRMHumanBoneName.Hips,
+  VRMHumanBoneName.LeftUpperLeg,
+  VRMHumanBoneName.LeftLowerLeg,
+  VRMHumanBoneName.LeftFoot,
+  VRMHumanBoneName.RightUpperLeg,
+  VRMHumanBoneName.RightLowerLeg,
+  VRMHumanBoneName.RightFoot,
+]
+
 export function useReaction(
   vrm: VRM | null,
   gaze: MutableRefObject<GazeAvert>,
@@ -203,6 +203,7 @@ export function useReaction(
   const face = useRef<{ emotion: string; started: number; spoke: boolean } | null>(null)
   const faceWeight = useRef(0)
   const facePreset = useRef<string | null>(null)
+  const fadingFaces = useRef(new Map<string, { value: number; rate: number }>())
   const mouth = useRef(0)
   const temp = useRef({
     euler: new THREE.Euler(),
@@ -248,9 +249,15 @@ export function useReaction(
         (isSpeaking || (!current.spoke && now - current.started < FACE_START_GRACE_SEC))
       const target = active && current ? FACES[current.emotion] : undefined
       if (target && facePreset.current !== target.name) {
-        if (facePreset.current) em.setValue(facePreset.current, 0)
+        if (facePreset.current && faceWeight.current > 0) {
+          fadingFaces.current.set(facePreset.current, {
+            value: faceWeight.current,
+            rate: faceWeight.current / FACE_IN_SEC,
+          })
+        }
         facePreset.current = target.name
-        faceWeight.current = 0
+        faceWeight.current = fadingFaces.current.get(target.name)?.value ?? 0
+        fadingFaces.current.delete(target.name)
       }
       const goal = target ? target.weight : 0
       const step = delta * (goal > faceWeight.current ? goal / FACE_IN_SEC : 1 / FACE_OUT_SEC)
@@ -259,6 +266,11 @@ export function useReaction(
         : Math.max(goal, faceWeight.current - step)
       const open = isSpeaking ? Math.max(lipSync.aa, lipSync.ih, lipSync.ou, lipSync.ee, lipSync.oh) : 0
       mouth.current += (open - mouth.current) * (1 - Math.exp(-delta * MOUTH_RATE))
+      for (const [name, fading] of fadingFaces.current) {
+        fading.value = Math.max(0, fading.value - fading.rate * delta)
+        em.setValue(name, fading.value * (1 - MOUTH_YIELD * mouth.current))
+        if (fading.value === 0) fadingFaces.current.delete(name)
+      }
       if (facePreset.current) {
         em.setValue(facePreset.current, faceWeight.current * (1 - MOUTH_YIELD * mouth.current))
         if (faceWeight.current === 0 && !target) facePreset.current = null

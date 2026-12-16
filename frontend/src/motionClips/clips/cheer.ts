@@ -11,6 +11,7 @@ const BOUNCE_END = BOUNCE_START + BOUNCE_PERIOD * BOUNCE_COUNT
 const SETTLE_END = DURATION
 const END_WEIGHT = 0.45
 const SHRUG_RAD = 0.2
+const RETURN_SEC = 0.6
 
 const PALM_TWIST = 1.4
 const DOWN_UPPER: Vec = [0.75, -0.6, 0.25]
@@ -62,7 +63,7 @@ const motion: ClipMotion = {
     const dLate = dip(t - 0.05)
     const settle = smooth(BOUNCE_END + 0.1, SETTLE_END, t)
     const sway = Math.sin(((t - BOUNCE_START) / (BOUNCE_PERIOD * 2)) * 2 * Math.PI) * launch * (1 - settle)
-    const weight = 1 - (1 - END_WEIGHT) * settle
+    const weight = (1 - (1 - END_WEIGHT) * settle) * smooth(0, LAUNCH_START, t) * (1 - smooth(DURATION - RETURN_SEC, DURATION, t))
     const fold = crouch * 0.12 + d * 0.1 - launch * (1 - d) * 0.07 * (1 - settle)
     const shrug = (launch * (1 - d * 0.8) - crouch * 0.3) * SHRUG_RAD * (1 - settle)
     const fingers = 0.6 * (1 - launch) + 0.05 * launch

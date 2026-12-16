@@ -7,6 +7,7 @@ const CROSS_END = 0.9
 const SNAP_START = 0.75
 const SNAP_END = 1.05
 const BOB_PERIOD = 0.55
+const RETURN_SEC = 0.6
 
 const UNDER_UPPER: Vec = [-0.15, -0.85, 0.5]
 const UNDER_LOWER: Vec = [1, 0.02, 0.15]
@@ -21,11 +22,12 @@ function smooth(from: number, to: number, t: number): number {
 const motion: ClipMotion = {
   duration: DURATION,
   pose: (t) => {
-    const cross = smooth(CROSS_START, CROSS_END, t)
-    const snap = smooth(SNAP_START, SNAP_END, t)
-    const overshoot = Math.exp(-6 * Math.max(0, t - SNAP_END)) * Math.sin(14 * Math.max(0, t - SNAP_END)) * 0.25
+    const back = 1 - smooth(DURATION - RETURN_SEC, DURATION, t)
+    const cross = smooth(CROSS_START, CROSS_END, t) * back
+    const snap = smooth(SNAP_START, SNAP_END, t) * back
+    const overshoot = Math.exp(-6 * Math.max(0, t - SNAP_END)) * Math.sin(14 * Math.max(0, t - SNAP_END)) * 0.25 * back
     const turn = snap + overshoot
-    const huff = Math.exp(-3.5 * Math.max(0, t - 1.5)) * Math.sin((2 * Math.PI * Math.max(0, t - 1.5)) / BOB_PERIOD)
+    const huff = Math.exp(-3.5 * Math.max(0, t - 1.5)) * Math.sin((2 * Math.PI * Math.max(0, t - 1.5)) / BOB_PERIOD) * back
     const breath = Math.sin((2 * Math.PI * t) / 1.8) * snap
     return {
       bones: {
@@ -49,7 +51,7 @@ const motion: ClipMotion = {
         lower: [OVER_LOWER[0], OVER_LOWER[1] + 0.03 * huff, OVER_LOWER[2]],
         twist: 0,
         fingers: 0.8,
-        weight: smooth(CROSS_START + 0.08, CROSS_END + 0.08, t),
+        weight: smooth(CROSS_START + 0.08, CROSS_END + 0.08, t) * back,
       },
     }
   },
