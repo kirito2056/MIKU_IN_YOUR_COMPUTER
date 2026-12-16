@@ -28,7 +28,7 @@ export function Scene3D({
         <directionalLight position={[2, 4, 3]} intensity={1.2} castShadow />
         <directionalLight position={[-2, 2, 2]} intensity={0.5} />
         <group position={[0, MODEL_Y, 0]} scale={0.5} rotation={[0, Math.PI, 0]}>
-          <MikuModel onMotionSelect={onMotionSelect} perched={perched} />
+          <MikuModel onMotionSelect={onMotionSelect} perched={perched} seatFromBottom={SEAT_FROM_BOTTOM} />
         </group>
     </Canvas>
   )

@@ -21,6 +21,7 @@ import { MOTIONS, pickMotion, type MotionGroup } from '../motions'
 import { CLIP_MOTIONS, buildMotionClip } from '../motionClips/build'
 import { ARM_DOWN_RAD, ARM_FORWARD_RAD, ELBOW_BEND_RAD, FINGERS, FINGER_JOINTS, THUMB_REST_CURL } from '../motionClips/rest'
 import { useHairPull } from './hairPull'
+import { useTailBehindWindow } from './tailBehindWindow'
 import { useMotionFace } from './motionFace'
 import { useReaction, type GazeAvert } from './reactionLayer'
 
@@ -653,9 +654,11 @@ function useApplyLipSync(vrm: VRM | null) {
 export function MikuModel({
   onMotionSelect,
   perched = false,
+  seatFromBottom,
 }: {
   onMotionSelect?: (motionName: string) => void
   perched?: boolean
+  seatFromBottom: number
 }) {
   const vrmRef = useRef<VRM | null>(null)
   const mixerRef = useRef<THREE.AnimationMixer | null>(null)
@@ -859,6 +862,7 @@ export function MikuModel({
     vrmRef.current?.update(delta)
   })
   useSeatedSkirt(vrm ?? null, perchedRef)
+  useTailBehindWindow(vrm ?? null, perched ? seatFromBottom : null)
 
   return gltf.scene ? <primitive object={gltf.scene} /> : null
 }
